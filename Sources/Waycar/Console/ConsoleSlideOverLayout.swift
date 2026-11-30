@@ -57,6 +57,15 @@ struct ConsoleSlideOverGeometry: Equatable {
         sidebarWidth = min(width, min(column.ideal, max(column.minimum, width / 2)))
     }
 
+    /// iPadOS 26 windows draw their controls in the top-leading corner
+    /// (`containerCornerInsets.topLeading`); a control on the toggle's line
+    /// steps right past them when they reach down to it. `rowTop` is how far
+    /// below the measured corner the control's row starts. Zero full screen,
+    /// where the corner is the status bar's and ends above the row.
+    static func windowControlsWidth(topLeadingCorner corner: CGSize, rowTop: CGFloat = 0) -> CGFloat {
+        corner.height > rowTop + toggleTopInset ? corner.width : 0
+    }
+
     /// Past any window controls in the top-leading corner.
     static func toggleLeading(windowControlsWidth: CGFloat) -> CGFloat {
         toggleLeadingInset + windowControlsWidth
@@ -267,13 +276,11 @@ struct ConsoleSlideOverLayout<Sidebar: View, Detail: View>: View {
         }
     }
 
-    /// iPadOS 26 windows draw their controls in the top-leading corner; the
-    /// toggle and the header row beside it step right past them when they
-    /// reach down to the toggle's line. Zero full screen.
+    /// The toggle and the header row beside it step past the window controls.
     private static func windowControlsWidth(_ proxy: GeometryProxy) -> CGFloat {
         guard #available(iOS 26.0, *) else { return 0 }
-        let corner = proxy.containerCornerInsets.topLeading
-        return corner.height > ConsoleSlideOverGeometry.toggleTopInset ? corner.width : 0
+        return ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: proxy.containerCornerInsets.topLeading)
     }
 
     private func sidebarLayer(

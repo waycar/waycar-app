@@ -348,6 +348,9 @@ struct AgentTerminalView: View {
     /// Where this screen's top edge sits in its window: 0 everywhere but
     /// under the Sample's label, which already keeps it below the clock.
     @State private var topInWindow: CGFloat = 0
+    /// What covers this screen's top-leading corner: the status bar's corner
+    /// full screen, iPadOS 26's window controls in a window.
+    @State private var topLeadingCorner: CGSize = .zero
     /// The Agent Footer's Branch field, followed only while it is configured.
     @State private var gitBranch = AgentGitBranchStore()
     /// Where the iPad slide-over's sidebar toggle floats over this Agent.
@@ -1507,7 +1510,9 @@ struct AgentTerminalView: View {
                     controlSlot: topControlSlot)
                 if showsBackButton && !isCompactHeight {
                     backButton
-                        .padding(.leading, Self.backButtonInset)
+                        .padding(
+                            .leading,
+                            Self.backButtonLeading(windowControlsWidth: windowControlsWidth))
                 }
             }
         }
@@ -1542,6 +1547,21 @@ struct AgentTerminalView: View {
         // bar appearance. Its content stays hidden, while this inset keeps
         // terminal output below the system clock.
         .padding(.top, statusBarInset)
+        // Read inside the expansion into the top safe area below, where this
+        // screen is drawn. Outside it the frame is the one the navigation
+        // bar leaves, its bottom edge, which cancelled the status bar inset
+        // and drew Back under the clock.
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .global).minY
+        } action: { top in
+            topInWindow = top
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            guard #available(iOS 26.0, *) else { return CGSize.zero }
+            return proxy.containerCornerInsets.topLeading
+        } action: { corner in
+            topLeadingCorner = corner
+        }
         .background {
             // Keyboard geometry and the status bar inset follow this view's
             // own window, not whichever window of the app is key.
@@ -1556,11 +1576,6 @@ struct AgentTerminalView: View {
             terminal.themes.selection(for: colorScheme)
                 .surfaceBackground(for: colorScheme))
         .ignoresSafeArea(.container, edges: .top)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.frame(in: .global).minY
-        } action: { top in
-            topInWindow = top
-        }
         .toolbarColorScheme(
             terminal.themes.selection(for: colorScheme)
                 .chromeColorScheme(for: colorScheme),
@@ -2276,11 +2291,20 @@ struct AgentTerminalView: View {
     /// height so no terminal row starts under it.
     private var topControlSlot: ConsoleSidebarHeaderSlot? {
         if let sidebarToggleSlot { return sidebarToggleSlot }
-        return showsBackButton && !isCompactHeight ? Self.backButtonSlot : nil
+        return showsBackButton && !isCompactHeight
+            ? Self.backButtonSlot(windowControlsWidth: windowControlsWidth) : nil
     }
 
     /// Landscape iPhone: too short to give Back its own row.
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
+
+    /// How far Back steps right past iPadOS window controls that reach down
+    /// into its row, as the sidebar toggle does. The status bar's own corner
+    /// (62 pt square on a Pro Max) ends above the row and moves nothing.
+    private var windowControlsWidth: CGFloat {
+        ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: topLeadingCorner, rowTop: statusBarInset)
+    }
 
     // MARK: Agent Footer
 
@@ -2346,12 +2370,21 @@ struct AgentTerminalView: View {
 
     private static let backButtonInset = ConsoleSlideOverGeometry.toggleTopInset
 
+    /// Back's leading edge: past any iPadOS window controls in the corner,
+    /// which otherwise sit over it and take its taps.
+    static func backButtonLeading(windowControlsWidth: CGFloat) -> CGFloat {
+        backButtonInset + windowControlsWidth
+    }
+
     /// Back sits where the iPad sidebar toggle does, so the Agent's top row
-    /// is one height on every device.
-    private static let backButtonSlot = ConsoleSidebarHeaderSlot(
-        leading: backButtonInset + MessageJumpControlView.buttonSize
-            + ConsoleSlideOverGeometry.toggleToHeaderSpacing,
-        centerY: backButtonInset + MessageJumpControlView.buttonSize / 2)
+    /// is one height on every device; the row starts clear of it.
+    static func backButtonSlot(windowControlsWidth: CGFloat) -> ConsoleSidebarHeaderSlot {
+        ConsoleSidebarHeaderSlot(
+            leading: backButtonLeading(windowControlsWidth: windowControlsWidth)
+                + MessageJumpControlView.buttonSize
+                + ConsoleSlideOverGeometry.toggleToHeaderSpacing,
+            centerY: backButtonInset + MessageJumpControlView.buttonSize / 2)
+    }
 
     /// Back to the Console, as the back swipe does: a floating circle in the
     /// terminal's theme, like the other controls over its output, centered
