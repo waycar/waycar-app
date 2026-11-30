@@ -345,6 +345,10 @@ When a coordinator splits one change across workers:
   every sheet it presents: a sheet that updates the record behind the id
   (the Host page's `.id(host.recordForm)`) must be presented above that
   view, as HostListView's `HostAdditionSheet` is.
+- A Console notice answer (plugin Not now, the Host Tools offer, a stopped
+  runtime's Hide) is a synced preference, not view state: register its key
+  in `WaycarAppModel`'s `SyncedPreference` map with a `canRead`, and list
+  it on the iCloud Sync help page.
 
 **Xcode and the project**
 
