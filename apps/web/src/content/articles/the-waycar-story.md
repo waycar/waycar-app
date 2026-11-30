@@ -194,5 +194,3 @@ The source:
 - [waycar/waycar-app](https://github.com/waycar/waycar-app): the app, Host Tools, push relay and site.
 - [waycar/swift-mosh](https://github.com/waycar/swift-mosh): the mosh client, credited to wiedymi.
 - [waycar/simslot](https://github.com/waycar/simslot): the simulator queue.
-
-*AI disclosure: AI agents drafted this text from the project's records and checked each number against its source.*
