@@ -57,7 +57,7 @@ I added `MoshScreen`, a small client-side terminal model, and kept a screen for 
 
 If the base is the screen already shown, the original operations go straight to Ghostty. If it is older, `MoshScreenEncoder` builds operations from the shown screen to the rebuilt one instead. Ghostty still does the drawing.
 
-The encoder rewrites changed rows and restores terminal state such as modes, titles, cursor and text style. It can replay an upward scroll before rewriting the other differences, so scrolled-off lines reach Ghostty's scrollback. The scroll replay only saves bytes. Rows are compared exactly afterward, so a missed scroll costs bytes, not stale cells.
+The encoder rewrites changed rows and restores terminal state such as modes, titles, cursor and text style. It can replay an upward scroll before rewriting the other differences, so scrolled-off lines reach Ghostty's scrollback. Rows are compared exactly afterward, so when scroll detection misses, the screen still ends up right. It only costs more bytes.
 
 This did mean writing terminal behavior in a second place. The model was written clean-room from standard terminal behavior and the bytes mosh-server was seen to send, as the package provenance records. I did not copy mosh's terminal code into the Swift package.
 

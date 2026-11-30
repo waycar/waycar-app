@@ -86,7 +86,7 @@ Ultimate's record for this project starts on October 31, 2026. From then through
 
 Before October 31, I worked through GitHub pull requests with other agent tools. 264 pull requests were merged between September 26 and October 31.
 
-You might expect the commits to say who wrote them. Mostly they don't. Since September 20, 983 of 1,816 non-merge commits carry a trailer naming an AI co-author or the agent conversation that made them. A commit without one may still have come from an agent. So trailers can't tell you who or what wrote a line, and I won't turn them into a percentage.
+You might expect the commits to say who wrote them. About half do. Since September 20, 983 of 1,816 non-merge commits carry a trailer naming an AI co-author or the agent conversation that made them. A commit without one may still have come from an agent. So trailers can't tell you who or what wrote a line, and I won't turn them into a percentage.
 
 Some decisions stay mine. Agents don't decide on their own that a release is ready, send anything to Apple, or install a build on my phone. They do those things only when I say so, and the project's written workflow says the same.
 
@@ -162,7 +162,7 @@ Waycar depends on other people's projects. Some of the fixes I found belong in t
 
 **The GPL near miss.** My first mosh client, on September 20, was mosh's own GPL code, by way of Blink Shell's port. Five days later I replaced it with swift-mosh, which is MIT, before any release. Only five internal TestFlight builds ever carried the GPL client. The Ghostty core had a similar problem: the stock build linked GNU gettext's libintl, which is LGPL, so I built my own core without it. libghostty-spm shipped the same fix two weeks later after a separate report.
 
-**Did we copy anything?** Before going public I had the code compared against thirteen projects it could plausibly have borrowed from, with two similarity tools and a cross-language check. Every vendored library matches its upstream pin byte for byte. Code I claim as mine matched nothing beyond short platform idioms, except one 13-line UIKit class adapted from libghostty-spm, which now carries a credit comment. swift-mosh shares mosh's protocol vocabulary but no comments and no matching code; it reads like an independent implementation, not a port. How its author wrote it is his to say, so I'm asking him.
+**Did we copy anything?** Before going public I had the code compared against thirteen projects it could plausibly have borrowed from, with two similarity tools and a cross-language check. Every vendored library matches its upstream pin, apart from my documented patches. Code I claim as mine matched nothing beyond short platform idioms, except one 13-line UIKit class adapted from libghostty-spm, which now carries a credit comment. swift-mosh shares mosh's protocol vocabulary but no comments and no matching code; it reads like an independent implementation, not a port. How its author wrote it is his to say, so I'm asking him.
 
 **Two libraries of their own.** Two parts are useful without the app, so they're public in their own repositories, next to it: [waycar/swift-mosh](https://github.com/waycar/swift-mosh), wiedymi's swift-mosh with my 20 patches and two TLA+ models of the client, MIT like upstream; and [waycar/simslot](https://github.com/waycar/simslot), the queue that lets many agents share one Mac's simulators. Both run their tests on GitHub's hosted runners.
 
