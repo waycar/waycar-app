@@ -345,10 +345,6 @@ When a coordinator splits one change across workers:
   every sheet it presents: a sheet that updates the record behind the id
   (the Host page's `.id(host.recordForm)`) must be presented above that
   view, as HostListView's `HostAdditionSheet` is.
-- A Console notice answer (plugin Not now, the Host Tools offer, a stopped
-  runtime's Hide) is a synced preference, not view state: register its key
-  in `WaycarAppModel`'s `SyncedPreference` map with a `canRead`, and list
-  it on the iCloud Sync help page.
 
 **Xcode and the project**
 
@@ -369,6 +365,12 @@ When a coordinator splits one change across workers:
 
 **Tests and CI**
 
+- A sub-second deadline that must first outlast an sshd round trip measures
+  the runner: size it with `.sshdBudget` and bound the elapsed time by the
+  deadline plus slack. `connectThrough` gives a Jump Host's forwarding open
+  and the handshake each the whole timeout, so one attempt can take about
+  twice it, and a deadline can land in either phase: the `[WaycarSSH]`
+  diagnostic lines name the phase (`handshakeDeadlinesTerminatePromptly`).
 - Never put "skipped" in a test name: `run_suite` counts `Test .* skipped`
   lines.
 - A workflow that runs only on some paths rots unseen: give it a weekly
