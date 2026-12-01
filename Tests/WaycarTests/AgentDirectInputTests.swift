@@ -963,6 +963,58 @@ struct AgentDirectInputTests {
         await owner.leave().value
     }
 
+    /// Back sits below the status bar where the app shows the Agent: pushed
+    /// in the collapsed split view under its clear navigation bar, in a scene
+    /// root that reads its own window. Under the clock the system takes the
+    /// taps. The status-bar padding once read this screen's top from outside
+    /// its safe-area expansion, which is the navigation bar's bottom edge, and
+    /// fell to nothing.
+    @Test(arguments: [CGSize(width: 440, height: 956), CGSize(width: 520, height: 900)])
+    func backSitsBelowTheStatusBarUnderTheNavigationBar(size: CGSize) async throws {
+        let composer = AgentComposerStore(target: "w1:p1") { _ in
+            Agent(.fixture(paneID: "w1:p1"))
+        }
+        let owner = try await Self.makeLiveAttach(transport: ScriptedTransport(), composer: composer)
+        let sceneWindow = WindowReference()
+        let detail = Self.makeDetailView(attachStore: owner, composer: composer)
+        let root = NavigationSplitView(preferredCompactColumn: .constant(.detail)) {
+            Color.clear
+        } detail: {
+            detail
+        }
+        .environment(\.sceneWindow, sceneWindow)
+        .background { WindowReader { sceneWindow.attach($0) } }
+        let controller = UIHostingController(rootView: root)
+        controller.traitOverrides.horizontalSizeClass = .compact
+        let window = try await makeTestWindow(
+            frame: CGRect(origin: .zero, size: size), rootViewController: controller)
+        defer { window.isHidden = true }
+        func backFrame() -> CGRect? {
+            window.layoutIfNeeded()
+            return Self.firstAccessibleFrame(labeled: "Back", in: window)
+        }
+        try #require(try await Self.waitForAccessible(labeled: "Back", in: window) != nil)
+        let statusBar = window.safeAreaInsets.top
+        try #require(statusBar > 0)
+        try await waitUntil("Back should sit below the status bar") {
+            (backFrame()?.minY ?? 0) >= statusBar
+        }
+        // And stay there once the screen has settled.
+        let settled = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < settled {
+            let back = try #require(backFrame())
+            guard back.minY >= statusBar else {
+                Issue.record("Back moved under the status bar: \(back), status bar \(statusBar)")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // Full screen has no window controls: Back keeps its corner.
+        #expect(backFrame()?.minX == ConsoleSlideOverGeometry.toggleTopInset)
+
+        await owner.leave().value
+    }
+
     /// iPhone's Back and the iPad slide-over's sidebar toggle float at the
     /// Agent's top-leading corner; the terminal's first row starts below
     /// them, never under them.

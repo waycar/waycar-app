@@ -15,3 +15,7 @@ Entries reference the issue that motivated them.
 
 - The keyboard button under an Agent now turns off when you tap it to stop
   typing. On an iPad with a narrow window, it used to stay purple.
+- On iPhone, the Back button on an Agent no longer sits under the clock,
+  where it was hard to tap.
+- On an iPad in a window, Back now sits to the right of the red, yellow and
+  green window buttons instead of under them.

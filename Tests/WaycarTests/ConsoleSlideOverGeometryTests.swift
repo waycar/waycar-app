@@ -137,6 +137,32 @@ struct ConsoleSlideOverGeometryTests {
         #expect(windowed.centerY == slot.centerY)
     }
 
+    /// Narrow iPad windows show Back where the toggle sits, under the window
+    /// controls. It steps right past them as the toggle does, and its row
+    /// starts clear of it. A corner that ends above Back's line moves nothing:
+    /// short controls, or full screen the status bar's own corner, which the
+    /// Agent measures above its row (62 pt square on a Pro Max, live).
+    @Test @MainActor func backStepsPastTheWindowControls() {
+        let controls = ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: CGSize(width: 70, height: 40))
+        #expect(controls == 70)
+        #expect(ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: CGSize(width: 70, height: 6)) == 0)
+        #expect(ConsoleSlideOverGeometry.windowControlsWidth(topLeadingCorner: .zero) == 0)
+        #expect(ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: CGSize(width: 62, height: 62), rowTop: 62) == 0)
+        #expect(ConsoleSlideOverGeometry.windowControlsWidth(
+            topLeadingCorner: CGSize(width: 70, height: 40), rowTop: 24) == 70)
+
+        let inset = ConsoleSlideOverGeometry.toggleTopInset
+        #expect(AgentTerminalView.backButtonLeading(windowControlsWidth: 0) == inset)
+        #expect(AgentTerminalView.backButtonLeading(windowControlsWidth: controls) == inset + controls)
+        let fullScreen = AgentTerminalView.backButtonSlot(windowControlsWidth: 0)
+        let windowed = AgentTerminalView.backButtonSlot(windowControlsWidth: controls)
+        #expect(windowed.leading == fullScreen.leading + controls)
+        #expect(windowed.centerY == fullScreen.centerY)
+    }
+
     @Test func headerRowCentersOnTheToggleLine() {
         let slot = ConsoleSlideOverGeometry.headerSlot(windowControlsWidth: 0)
         let rowHeight: CGFloat = 34

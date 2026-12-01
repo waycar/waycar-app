@@ -360,6 +360,13 @@ When a coordinator splits one change across workers:
 - `module file … is out of date`: delete
   `build/DerivedData/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules`.
 
+**App state**
+
+- A Console notice's answer (plugin Not now, Host Tools offer, a stopped
+  runtime's Hide) is a synced preference, not device-local view state:
+  register its key in `WaycarAppModel`'s `SyncedPreference` map with a
+  `canRead`, and list it on the iCloud Sync help page.
+
 **Tests and CI**
 
 - Never put "skipped" in a test name: `run_suite` counts `Test .* skipped`
