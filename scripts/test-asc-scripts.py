@@ -193,17 +193,18 @@ class SigningTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        # Resolved once: on macOS the temp dir is under /var, a symlink to /private/var, and getcwd() resolves it.
+        self.directory = Path(directory.name).resolve()
         cwd = os.getcwd()
         os.chdir(self.directory)
         self.addCleanup(os.chdir, cwd)
         patch = mock.patch.dict(os.environ, {
-            "HOME": directory.name, "TMPDIR": directory.name, "PATH": os.environ.get("PATH", ""),
+            "HOME": str(self.directory), "TMPDIR": str(self.directory), "PATH": os.environ.get("PATH", ""),
             "ASC_API_KEY_ID": "KEY", "ASC_API_ISSUER_ID": "ISSUER",
         }, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
-        tempdir = mock.patch.object(tempfile, "tempdir", directory.name)
+        tempdir = mock.patch.object(tempfile, "tempdir", str(self.directory))
         tempdir.start()
         self.addCleanup(tempdir.stop)
         self.key = self.generate_key()
