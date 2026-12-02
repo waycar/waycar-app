@@ -109,14 +109,18 @@ def sign_token(key_id, issuer, key_path, now, key_p8=None):
             # Feed concurrently so even an oversized invalid PEM cannot fill the pipe and hang.
             with os.fdopen(read_fd, "rb") as key:
                 writer = threading.Thread(target=feed_key)
-                writer.start()
+                try:
+                    writer.start()
+                except (OSError, RuntimeError):
+                    os.close(write_fd)
+                    raise
                 try:
                     proc = subprocess.run(command + [f"/dev/fd/{key.fileno()}"], input=signing,
                                           pass_fds=(key.fileno(),), capture_output=True, timeout=30)
                 finally:
                     key.close()
                     writer.join()
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
         raise ASCError(f"signing the API token with {source} failed: could not run openssl") from None
     if proc.returncode != 0:
         # Decoder diagnostics are untrusted: do not echo key material from openssl's stderr.

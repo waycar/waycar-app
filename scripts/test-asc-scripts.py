@@ -271,6 +271,18 @@ class SigningTests(unittest.TestCase):
                 self.assertNotIn(line, repr(call.args))
         self.verify_token(token)
 
+    def test_writer_start_failure_closes_pipe_and_reports_a_clean_error(self):
+        os.environ["ASC_API_KEY_P8"] = self.key.decode()
+        descriptors = Path("/dev/fd")
+        before = set(descriptors.iterdir())
+        with mock.patch.object(asc_client.threading.Thread, "start", side_effect=RuntimeError("private detail")):
+            with self.assertRaises(asc_client.ASCError) as caught:
+                asc_client.Client.from_env(clock=lambda: 1000).token()
+        self.assertEqual(str(caught.exception),
+                         "signing the API token with ASC_API_KEY_P8 failed: could not run openssl")
+        self.assertEqual(set(descriptors.iterdir()), before)
+        self.assertEqual(self.stdout.getvalue() + self.stderr.getvalue(), "")
+
     def test_file_wins_over_a_different_environment_key(self):
         self.key_path.write_bytes(self.key)
         os.environ["ASC_API_KEY_PATH"] = str(self.key_path)
