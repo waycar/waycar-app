@@ -1,5 +1,13 @@
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
+
+/// The machine a printed remote file names, without resolving it to a saved Host.
+struct RemoteFileHost: Equatable, Hashable, Sendable {
+    let user: String?
+    let name: String
+    let port: Int?
+}
 
 /// A file a terminal line names, as it was printed: possibly relative or under
 /// `~`, with the `:line:column` a compiler, linter, or grep appends split off.
@@ -7,16 +15,27 @@ struct TerminalFileReference: Equatable, Sendable {
     let path: String
     let line: Int?
     let column: Int?
+    let host: RemoteFileHost?
     /// Other readings of the same text, tried in order when `path` names no
     /// file: a path joined across a row break falls back to the row's own
     /// match, in case the text only ended at the edge.
     let fallbackPaths: [String]
 
-    init(path: String, line: Int? = nil, column: Int? = nil, fallbackPaths: [String] = []) {
+    init(
+        path: String, line: Int? = nil, column: Int? = nil,
+        host: RemoteFileHost? = nil, fallbackPaths: [String] = []
+    ) {
         self.path = path
         self.line = line
         self.column = column
+        self.host = host
         self.fallbackPaths = fallbackPaths
+    }
+
+    /// A strip entry keeps remote coordinates but leaves local text as printed.
+    static func printed(_ text: String) -> TerminalFileReference {
+        if case .file(let file)? = TerminalLinkTarget(text), file.host != nil { return file }
+        return TerminalFileReference(path: text)
     }
 
     /// The name a preview shows while the file loads.
@@ -26,7 +45,7 @@ struct TerminalFileReference: Equatable, Sendable {
     }
 
     func fallingBack(to paths: [String]) -> TerminalFileReference {
-        TerminalFileReference(path: path, line: line, column: column, fallbackPaths: paths)
+        TerminalFileReference(path: path, line: line, column: column, host: host, fallbackPaths: paths)
     }
 
     /// Whether any reading climbs back out of a directory it names, with a
@@ -56,8 +75,8 @@ struct TerminalFileReference: Equatable, Sendable {
 /// Ghostty finds the link (an OSC 8 hyperlink's target, or text its URL and
 /// path matcher recognizes); this decides what the app may do with it. Remote
 /// output is untrusted: a web link must pass ``TerminalLinkPolicy``, a file is
-/// only ever fetched for a read-only preview, and every other scheme (`ssh:`,
-/// `mailto:`, `tel:`, custom app schemes) is not a link at all.
+/// only ever fetched for a read-only preview, and every other scheme (`mailto:`,
+/// `tel:`, custom app schemes) is not a link at all.
 enum TerminalLinkTarget: Equatable, Sendable {
     case web(URL)
     case file(TerminalFileReference)
@@ -65,6 +84,29 @@ enum TerminalLinkTarget: Equatable, Sendable {
     init?(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !Self.containsControlCharacter(text) else { return nil }
+
+        let remoteText = Self.trimmingSurroundingPunctuation(Self.cuttingTrailingProse(text))
+        if Self.scheme(of: remoteText) == "ssh" {
+            guard let file = Self.sshFile(remoteText), !text.contains(where: { "?#".contains($0) }) else { return nil }
+            self = .file(file)
+            return
+        }
+        // A rooted local path may hold `@…:/` (`/tmp/me@x:/y.md`): only
+        // unrooted text can be an scp argument.
+        let scpSeparators = [remoteText.range(of: ":/"), remoteText.range(of: ":~/")].compactMap { $0 }
+        if !Self.isRootedLocalPath(remoteText),
+           let separator = scpSeparators.min(by: { $0.lowerBound < $1.lowerBound }),
+           remoteText[..<separator.lowerBound].contains("@")
+        {
+            let authority = String(remoteText[..<separator.lowerBound])
+            let path = String(remoteText[remoteText.index(after: separator.lowerBound)...])
+            guard !text.contains(where: { "?#".contains($0) }),
+                  let host = Self.remoteHost(authority, allowsPort: false),
+                  let file = Self.remoteFile(path, host: host)
+            else { return nil }
+            self = .file(file)
+            return
+        }
 
         if let scheme = Self.scheme(of: text) {
             switch scheme {
@@ -75,15 +117,27 @@ enum TerminalLinkTarget: Equatable, Sendable {
                 guard let url = TerminalLinkPolicy.url(for: text) else { return nil }
                 self = .web(url)
             case "file":
-                // Only a file on this Host: no host, or `localhost`. A named
-                // host is ambiguous (`ls --hyperlink` names the machine it ran
-                // on, which remote output can claim to be anything), so it is
-                // refused rather than guessed.
                 guard let url = URL(string: text), url.isFileURL, !url.path.isEmpty,
-                      url.path.hasPrefix("/"), Self.foreignHost(of: url) == nil,
+                      url.path.hasPrefix("/"), !Self.containsControlCharacter(url.path),
                       !Self.containsFormatCharacter(url.path)
                 else { return nil }
-                self = .file(TerminalFileReference(path: url.path))
+                let name = url.host(percentEncoded: false) ?? ""
+                let host: RemoteFileHost?
+                if name.isEmpty || name.lowercased() == "localhost" {
+                    host = nil
+                } else {
+                    // Validate the printed authority too: URL must not turn a
+                    // look-alike or encoded remote name into another spelling.
+                    // A query or fragment would be dropped from the path read,
+                    // so the file read would not be the text shown.
+                    guard !text.contains(where: { "?#".contains($0) }),
+                          let separator = text.range(of: "://")
+                    else { return nil }
+                    let authority = String(text[separator.upperBound...].prefix { !"/?#".contains($0) })
+                    guard Self.isRemoteName(authority), authority == name else { return nil }
+                    host = RemoteFileHost(user: nil, name: name, port: nil)
+                }
+                self = .file(TerminalFileReference(path: url.path, host: host))
             default:
                 return nil
             }
@@ -116,23 +170,76 @@ enum TerminalLinkTarget: Equatable, Sendable {
         scheme(of: raw.trimmingCharacters(in: .whitespacesAndNewlines)) == "file"
     }
 
-    /// The machine a `file:` URL names when it is not this Host
-    /// (`ls --hyperlink` writes `file://build-box/…`): such a file is never
-    /// fetched, but the tap on it is told so. Nil for any other text.
-    static func otherMachine(ofFileURL raw: String) -> String? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard scheme(of: text) == "file", let url = URL(string: text) else { return nil }
-        return foreignHost(of: url)
+    /// Parse only the authority and rooted path, never a URL's credentials,
+    /// query, fragment, or a shell's interpretation of an scp argument.
+    private static func sshFile(_ text: String) -> TerminalFileReference? {
+        guard let separator = text.range(of: "://"),
+              let slash = text[separator.upperBound...].firstIndex(of: "/"),
+              let host = remoteHost(String(text[separator.upperBound..<slash]), allowsPort: true)
+        else { return nil }
+        return remoteFile(String(text[slash...]), host: host)
     }
 
-    /// The host a `file:` URL names when that is not this Host — none, or
-    /// `localhost` in any case or encoding, is this Host — percent-encoded,
-    /// so a look-alike or reordering character in it shows as its code.
-    private static func foreignHost(of url: URL) -> String? {
-        guard let host = url.host(percentEncoded: false), !host.isEmpty,
-              host.lowercased() != "localhost"
+    private static func remoteFile(_ text: String, host: RemoteFileHost) -> TerminalFileReference? {
+        guard !text.contains(where: { "?#".contains($0) }) else { return nil }
+        let position = splittingPosition(text)
+        guard var path = position.path.removingPercentEncoding,
+              !containsControlCharacter(path), !containsFormatCharacter(path)
         else { return nil }
-        return url.host(percentEncoded: true) ?? host
+        if path.hasPrefix("/~/") { path.removeFirst() }
+        guard (path.hasPrefix("/") && path.count > 1)
+            || (path.hasPrefix("~/") && path.count > 2)
+        else { return nil }
+        return TerminalFileReference(path: path, line: position.line, column: position.column, host: host)
+    }
+
+    /// What an `ssh:` URL's path keeps as is; a `:` is escaped too, so a
+    /// name ending in `:12` does not read back as a line number.
+    private static let sshPathCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: ":"))
+
+    /// Whether `text` starts as a path on this Host does (`/`, `./`, `../`,
+    /// `~/`, `$HOME/`), so it is no scp argument whatever follows.
+    private static func isRootedLocalPath(_ text: String) -> Bool {
+        ["/", "./", "../", "~/", "$HOME/"].contains { text.hasPrefix($0) }
+    }
+
+    private static func isRemoteName(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0))
+        }
+    }
+
+    private static func remoteHost(_ text: String, allowsPort: Bool) -> RemoteFileHost? {
+        let parts = text.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
+        let user = parts.count == 2 ? String(parts[0]) : nil
+        if let user, !isRemoteName(user) { return nil }
+        guard let authority = parts.last else { return nil }
+        let name: String
+        let suffix: Substring
+        if authority.hasPrefix("[") {
+            guard let end = authority.firstIndex(of: "]") else { return nil }
+            let literal = String(authority[authority.index(after: authority.startIndex)..<end])
+            var address = in6_addr()
+            guard literal.withCString({ inet_pton(AF_INET6, $0, &address) }) == 1 else { return nil }
+            name = String(authority[...end])
+            suffix = authority[authority.index(after: end)...]
+        } else {
+            let end = authority.firstIndex(of: ":") ?? authority.endIndex
+            name = String(authority[..<end])
+            guard isRemoteName(name) else { return nil }
+            suffix = authority[end...]
+        }
+        var port: Int?
+        if !suffix.isEmpty {
+            let digits = suffix.dropFirst()
+            guard allowsPort, suffix.first == ":", !digits.isEmpty,
+                  digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let number = Int(digits), (1...65535).contains(number)
+            else { return nil }
+            port = number
+        }
+        return RemoteFileHost(user: user, name: name, port: port)
     }
 
     /// Whether `text` holds a control character — a newline, tab, NUL or
@@ -163,9 +270,10 @@ enum TerminalLinkTarget: Equatable, Sendable {
             let scheme = url.scheme?.lowercased() ?? ""
             return "\(scheme)://\(host)\n\n\(url.absoluteString)"
         case .file(let file):
-            return TerminalPathResolver.resolve(
-                file.path, workingDirectory: workingDirectory, homeDirectory: homeDirectory)
-                ?? file.path
+            let path = TerminalPathResolver.resolve(
+                file.path, workingDirectory: file.host == nil ? workingDirectory : nil,
+                homeDirectory: homeDirectory) ?? file.path
+            return file.host.map { "\($0.name): \(path)" } ?? path
         }
     }
 
@@ -177,8 +285,15 @@ enum TerminalLinkTarget: Equatable, Sendable {
     /// What Copy puts on the pasteboard from that confirmation.
     var copyableText: String {
         switch self {
-        case .web(let url): url.absoluteString
-        case .file(let file): file.path
+        case .web(let url): return url.absoluteString
+        case .file(let file):
+            guard let host = file.host else { return file.path }
+            // As an `ssh:` URL, which keeps the port and reads back as the
+            // same file.
+            let path = file.path.hasPrefix("~/") ? "/" + file.path : file.path
+            let encoded = path.addingPercentEncoding(withAllowedCharacters: Self.sshPathCharacters) ?? path
+            return "ssh://\(host.user.map { $0 + "@" } ?? "")\(host.name)"
+                + "\(host.port.map { ":\($0)" } ?? "")\(encoded)"
         }
     }
 

@@ -133,7 +133,7 @@ final class TerminalPreviewGalleryModel {
     }
 
     private func startReading(_ index: Int, token: UInt64) {
-        let file = TerminalFileReference(path: session.files[index].path)
+        let file = TerminalFileReference.printed(session.files[index].path)
         reads[token] = Task { [weak self, store, workingDirectory = session.workingDirectory] in
             do {
                 let copy = try await store.galleryCopy(of: file, workingDirectory: workingDirectory)

@@ -46,6 +46,168 @@ struct ChatMediaFetchTests {
         return (store, try #require(store.agents.first))
     }
 
+    /// Two saved Hosts; only enabled ones get projections. Each uses its
+    /// own scripted transport, so a mistaken cross-Host read is observable.
+    private func connectedHosts(
+        _ hosts: [Host], transports: [ScriptedTransport], defaults: UserDefaults, cacheDirectory: URL
+    ) async throws -> (ConsoleStore, ConsoleAgent) {
+        let byID = Dictionary(uniqueKeysWithValues: zip(hosts.map(\.id), transports))
+        let own = try #require(hosts.first)
+        let store = ConsoleStore(
+            snapshotRetryDelay: .milliseconds(10),
+            pins: PinnedAgentsStore(defaults: defaults), unread: UnreadAgentsStore(defaults: defaults),
+            chatMode: ChatModeStore(defaults: defaults),
+            chatMediaCache: ChatMediaCache(directory: cacheDirectory)
+        ) { host, _, subscriptions in
+            EventsSession(subscriptions: subscriptions, connect: {
+                guard let transport = byID[host.id] else { throw TransportError.cancelled }
+                return transport
+            }, keepalive: nil)
+        }
+        store.setHosts(hosts)
+        await store.resume()
+        try await waitUntil("all enabled Hosts should verify their rows") {
+            hosts.filter(\.isEnabled).allSatisfy {
+                store.primaryProjection(on: $0.id)?.status == .connected
+                    && !store.hostsAwaitingSnapshot.contains($0.id)
+            } && store.agents.contains { $0.hostID == own.id }
+        }
+        return (store, try #require(store.agents.first { $0.hostID == own.id }))
+    }
+
+    @Test func aRemoteAddressUsesThatHostWithoutProbingItsMachineName() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let result = try await store.remoteFileHost(
+            for: RemoteFileHost(user: "me", name: "files.example", port: nil), from: own.id)
+        #expect(result == remote.id)
+        #expect(await second.remoteMachineNameCalls == 0)
+    }
+
+    @Test func aRemoteMachineNameProbesEachConnectedHostOnce() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await first.setRemoteMachineName(.success("own-machine"))
+        await second.setRemoteMachineName(.success("file-machine"))
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let link = RemoteFileHost(user: "me", name: "file-machine", port: nil)
+        #expect(try await store.remoteFileHost(for: link, from: own.id) == remote.id)
+        #expect(await first.remoteMachineNameCalls == 1)
+        #expect(await second.remoteMachineNameCalls == 1)
+        #expect(try await store.remoteFileHost(for: link, from: own.id) == remote.id)
+        #expect(await first.remoteMachineNameCalls == 1)
+        #expect(await second.remoteMachineNameCalls == 1)
+    }
+
+    /// A probe that failed is not an answer: the next link asks that Host
+    /// again, while an answer (even an unknown name) is kept.
+    @Test func aFailedMachineNameProbeIsAskedAgain() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await second.setRemoteMachineName(.failure(TransportError.timedOut))
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let link = RemoteFileHost(user: "me", name: "file-machine", port: nil)
+        await #expect(throws: RemoteFilePreviewError.hostNotSaved(name: "file-machine")) {
+            try await store.remoteFileHost(for: link, from: own.id)
+        }
+        await second.setRemoteMachineName(.success("file-machine"))
+        #expect(try await store.remoteFileHost(for: link, from: own.id) == remote.id)
+        #expect(await first.remoteMachineNameCalls == 1, "the own Host's unknown name is an answer")
+        #expect(await second.remoteMachineNameCalls == 2, "the failed probe is asked again")
+        #expect(store.primaryProjection(on: remote.id)?.status == .connected, "a failed probe leaves the link alone")
+    }
+
+    @Test func theOwnHostsMachineNameWinsOverAnotherHostsAddress() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await first.setRemoteMachineName(.success("files.example"))
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        #expect(try await store.remoteFileHost(
+            for: RemoteFileHost(user: "me", name: "files.example", port: nil), from: own.id) == own.id)
+        #expect(await first.remoteMachineNameCalls == 1)
+        #expect(await second.remoteMachineNameCalls == 0)
+    }
+
+    @Test func aDisabledRemoteMatchIsRefusedAndNeverProbed() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        var remote = Host.fixture(address: "files.example", username: "me")
+        remote.isEnabled = false
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport()
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        await #expect(throws: RemoteFilePreviewError.hostDisabled(name: "files.example")) {
+            try await store.remoteFileHost(
+                for: RemoteFileHost(user: "me", name: "files.example", port: nil), from: own.id)
+        }
+        #expect(await second.remoteMachineNameCalls == 0)
+        #expect(store.primaryProjection(on: remote.id) == nil)
+    }
+
+    @Test func aRemoteThumbnailReadsAndKeysTheMatchedHost() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await first.setPreviewFileResponder { _, _ in Self.first }
+        await second.setPreviewFileResponder { _, _ in Self.second }
+        let (store, agent) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let printed = "ssh://me@files.example/tmp/shot.png"
+        let remoteImage = ChatMedia(id: "ref:" + printed, kind: .image, mime: nil, source: .hostFile(path: printed))
+        let ownImage = ChatMedia(id: "ref:/tmp/shot.png", kind: .image, mime: nil, source: .hostFile(path: "/tmp/shot.png"))
+        let remoteURL = try await store.chatMediaFile(for: remoteImage, agent: agent)
+        let ownURL = try await store.chatMediaFile(for: ownImage, agent: agent)
+        #expect(try Data(contentsOf: remoteURL) == Self.second)
+        #expect(try Data(contentsOf: ownURL) == Self.first)
+        #expect(remoteURL != ownURL)
+        #expect(await second.previewFileReads.map(\.path) == ["/tmp/shot.png"])
+        #expect(await first.previewFileReads.map(\.path) == ["/tmp/shot.png"])
+    }
+
     @Test func aHostFileTheTextNamesIsReadAgainOnEveryLoad() async throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }

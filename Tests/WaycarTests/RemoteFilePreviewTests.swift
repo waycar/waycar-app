@@ -8,6 +8,114 @@ import Testing
 /// fetched copy does not outlive the preview.
 @MainActor
 struct RemoteFilePreviewTests {
+    private func candidate(
+        name: String = "", address: String = "box.example", port: Int = 22,
+        username: String = "me", enabled: Bool = true, connected: Bool = true, machine: String? = nil
+    ) -> RemoteFileHostMatch.Candidate {
+        RemoteFileHostMatch.Candidate(
+            id: UUID(), name: name, address: address, port: port, username: username,
+            isEnabled: enabled, isConnected: connected, machineName: machine)
+    }
+
+    private func match(
+        _ name: String, user: String? = nil, port: Int? = nil, own: Host.ID = UUID(),
+        _ candidates: [RemoteFileHostMatch.Candidate]
+    ) -> Result<Host.ID, RemoteFilePreviewError> {
+        RemoteFileHostMatch.resolve(RemoteFileHost(user: user, name: name, port: port), ownHostID: own, among: candidates)
+    }
+
+    @Test func hostMatchingNormalizesAndUsesSavedNamesAddressesAndMachineNames() {
+        let host = candidate(name: " Work ", address: " Box.Example. ", machine: "Machine.Example.")
+        for name in ["work", " BOX.EXAMPLE. ", "box", "machine.example", "MACHINE"] {
+            #expect(match(name, [host]) == .success(host.id))
+        }
+        let ipv6 = candidate(address: "[2001:db8::1]")
+        #expect(match("2001:DB8::1", [ipv6]) == .success(ipv6.id))
+        #expect(match("2001", [ipv6]) == .failure(.hostNotSaved(name: "2001")))
+        let ip = candidate(address: "192.0.2.1")
+        #expect(match("192", [ip]) == .failure(.hostNotSaved(name: "192")))
+    }
+
+    @Test func loopbacksMeanOnlyTheOwnHost() {
+        let own = candidate(address: "elsewhere.example")
+        let other = candidate(name: "localhost", address: "127.0.0.1", machine: "::1")
+        for name in ["LOCALHOST.", "127.0.0.1", "[::1]"] {
+            #expect(match(name, own: own.id, [other, own]) == .success(own.id))
+            #expect(match(name, [other]) == .failure(.hostNotSaved(name: name)))
+        }
+    }
+
+    @Test func aDisabledOwnHostIsNeverRead() {
+        let own = candidate(enabled: false)
+        let other = candidate()
+        #expect(match("box", own: own.id, [own, other]) == .failure(.hostDisabled(name: "box")))
+        #expect(match("localhost", own: own.id, [own, other]) == .failure(.hostDisabled(name: "localhost")))
+    }
+
+    @Test func hostMatchingRequiresTheExactUserWhenPrinted() {
+        let host = candidate(username: "Me")
+        #expect(match("box", user: "Me", [host]) == .success(host.id))
+        #expect(match("box", user: "me", [host]) == .failure(.hostNotSaved(name: "box")))
+        #expect(match("box", [host]) == .success(host.id))
+    }
+
+    @Test func theOwnHostWinsBeforePortOrOtherAliases() {
+        let own = candidate(port: 22)
+        let other = candidate(port: 2222)
+        #expect(match("box", port: 2222, own: own.id, [other, own]) == .success(own.id))
+    }
+
+    @Test func anExplicitPortDisambiguatesOnlyWhenSomeEnabledMatchUsesIt() {
+        let first = candidate(port: 22)
+        let second = candidate(port: 2222)
+        #expect(match("box", port: 2222, [first, second]) == .success(second.id))
+        #expect(match("box", port: 99, [first]) == .success(first.id))
+        #expect(match("box", port: 99, [first, second]) == .failure(.hostAmbiguous(name: "box")))
+    }
+
+    @Test func sharedKnownMachineNamesChooseTheFirstConnectedAlias() {
+        let first = candidate(connected: false, machine: "BOX.EXAMPLE.")
+        let second = candidate(machine: "box.example")
+        let third = candidate(machine: "box.example")
+        #expect(match("box", [first, second, third]) == .success(second.id))
+        #expect(match("box", [third, second]) == .success(third.id))
+        let offline = candidate(connected: false, machine: "box.example")
+        #expect(match("box", [first, offline]) == .failure(.hostNotConnected(name: "box")))
+    }
+
+    @Test func differentOrUnknownMachinesStayAmbiguous() {
+        for machines in [[nil, nil], ["one", nil], ["one", "two"], ["", ""]] as [[String?]] {
+            #expect(match("box", machines.map { candidate(machine: $0) }) == .failure(.hostAmbiguous(name: "box")))
+        }
+    }
+
+    @Test func disabledMatchesAreReportedButNeverSelectedOverEnabledOnes() {
+        let disabled = candidate(port: 2222, enabled: false)
+        let enabled = candidate()
+        #expect(match("box", [disabled]) == .failure(.hostDisabled(name: "box")))
+        #expect(match("box", port: 2222, [disabled, enabled]) == .success(enabled.id))
+    }
+
+    @Test func missingAndDisconnectedHostsExplainWhyThereIsNoRead() {
+        #expect(match("Printed-Name", []) == .failure(.hostNotSaved(name: "Printed-Name")))
+        let offline = candidate(connected: false)
+        #expect(match("box", [offline]) == .failure(.hostNotConnected(name: "box")))
+        #expect(match("box", own: offline.id, [offline]) == .failure(.hostNotConnected(name: "box")))
+    }
+
+    @Test func remoteHostErrorsHaveExactMessagesAndStopFallbackReads() {
+        let errors: [(RemoteFilePreviewError, String)] = [
+            (.hostNotSaved(name: "box"), "This file is on “box”, which isn't one of your Hosts."),
+            (.hostDisabled(name: "box"), "This file is on “box”, which is disabled in Waycar."),
+            (.hostAmbiguous(name: "box"), "More than one of your Hosts matches “box”, so Waycar can't tell which one has this file."),
+            (.hostNotConnected(name: "box"), "“box” isn't connected right now. Try again when it is."),
+        ]
+        for (error, message) in errors {
+            #expect(error.errorDescription == message)
+            #expect(!error.leavesAnotherReadingToTry)
+        }
+    }
+
     @Test func aConfirmedRelativeFileKeepsTheDestinationTheUserApproved() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -234,7 +342,7 @@ struct RemoteFilePreviewTests {
         store.preview(TerminalFileReference(path: "/w/a.png"), workingDirectory: nil)
         try await waitUntil { await recorder.requests.count == 1 }
         let loading = try #require(store.task)
-        let refusal = RemoteFilePreviewError.onAnotherMachine(host: "build-box")
+        let refusal = RemoteFilePreviewError.hostNotSaved(name: "build-box")
         store.refuse(refusal)
         #expect(store.failureMessage == refusal.errorDescription)
         await gate.open()

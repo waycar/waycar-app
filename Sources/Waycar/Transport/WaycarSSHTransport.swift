@@ -246,6 +246,10 @@ actor WaycarSSHTransport: Transport {
         try await session.readPreviewFile(atPath: path, maxBytes: maxBytes)
     }
 
+    func remoteMachineName() async throws -> String? {
+        try await session.remoteMachineName()
+    }
+
     func sessionSnapshot() async throws -> SessionSnapshot {
         let snapshot = try await request(
             method: "session.snapshot", decoding: SessionSnapshotResponse.self

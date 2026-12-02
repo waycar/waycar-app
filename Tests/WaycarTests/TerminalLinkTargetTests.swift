@@ -6,6 +6,15 @@ import Testing
 /// What a link Ghostty found in remote output may become. The raw strings are
 /// shaped like Ghostty's matches and OSC 8 targets.
 struct TerminalLinkTargetTests {
+    @Test func scpFileNamesThePathOnItsMachine() throws {
+        guard case .file(let file)? = TerminalLinkTarget("mja311@vps-agents:/home/mja311/x.md") else {
+            Issue.record("Expected a file reference")
+            return
+        }
+        #expect(file.path == "/home/mja311/x.md")
+        #expect(file.host == RemoteFileHost(user: "mja311", name: "vps-agents", port: nil))
+    }
+
     @Test func webLinksPassOnlyThroughTheHTTPPolicy() throws {
         #expect(
             TerminalLinkTarget("https://example.com/a?b=1#c")
@@ -15,7 +24,7 @@ struct TerminalLinkTargetTests {
                 == .web(try #require(URL(string: "HTTP://Example.com"))))
         // Untrusted output never reaches another app or a local handler.
         for refused in [
-            "mailto:someone@example.com", "tel:5551234", "ssh://host/path",
+            "mailto:someone@example.com", "tel:5551234",
             "javascript:alert(1)", "x-callback-url://run", "https://", "magnet:?xt=urn:btih:1",
         ] {
             #expect(TerminalLinkTarget(refused) == nil, "\(refused)")
@@ -92,35 +101,78 @@ struct TerminalLinkTargetTests {
             TerminalLinkTarget("~/v1.2. notes/x.png") == .file(TerminalFileReference(path: "~/v1.2. notes/x.png")))
     }
 
-    /// Only a local `file:` URL names a path on this Host; a named host
-    /// could be any machine the output claims.
-    @Test func fileURLsNameOnlyThisHost() {
+    /// A named file authority keeps the machine for saved-Host matching.
+    @Test func fileURLsKeepTheirHost() {
         #expect(
             TerminalLinkTarget("file:///Users/me/Screen%20Shot.png")
                 == .file(TerminalFileReference(path: "/Users/me/Screen Shot.png")))
         #expect(
             TerminalLinkTarget("file://LOCALHOST/tmp/report.pdf")
                 == .file(TerminalFileReference(path: "/tmp/report.pdf")))
-        #expect(TerminalLinkTarget("file://build-box/etc/passwd") == nil)
+        #expect(TerminalLinkTarget("file://build-box/etc/passwd") == .file(TerminalFileReference(
+            path: "/etc/passwd", host: RemoteFileHost(user: nil, name: "build-box", port: nil))))
         #expect(TerminalLinkTarget.isFileURL(" FILE:///tmp/a"))
         #expect(!TerminalLinkTarget.isFileURL("/tmp/file:1"))
     }
 
-    /// The machine a refused `file:` URL names, so a tap can say why it
-    /// does nothing — percent-encoded, so a character that reorders or
-    /// imitates text shows as its code. Any spelling of `localhost` is this
-    /// Host, as it is when the link is read.
-    @Test func aFileURLOnAnotherMachineNamesIt() {
-        #expect(TerminalLinkTarget.otherMachine(ofFileURL: "file://build-box/etc/passwd") == "build-box")
-        #expect(TerminalLinkTarget.otherMachine(ofFileURL: "file://%E2%80%AEevil/x") == "%E2%80%AEevil")
-        #expect(TerminalLinkTarget.otherMachine(ofFileURL: "file://b\u{FC}ild/x") == "b%C3%BCild")
+    @Test func remoteFileFormsKeepTheirCoordinatesAndPositions() throws {
+        let host = RemoteFileHost(user: "me", name: "build-box", port: nil)
+        for text in ["ssh://me@build-box/tmp/a.md", "me@build-box:/tmp/a.md"] {
+            #expect(TerminalLinkTarget(text) == .file(TerminalFileReference(path: "/tmp/a.md", host: host)))
+        }
+        for text in ["SSH://me@build-box/~/docs/a.md:12:3", "(me@build-box:~/docs/a.md:12:3)."] {
+            #expect(TerminalLinkTarget(text) == .file(TerminalFileReference(
+                path: "~/docs/a.md", line: 12, column: 3, host: host)))
+        }
+        #expect(TerminalLinkTarget("(ssh://build-box:2222/tmp/a%20b.pdf:7).") == .file(TerminalFileReference(
+            path: "/tmp/a b.pdf", line: 7, host: RemoteFileHost(user: nil, name: "build-box", port: 2222))))
+        #expect(TerminalLinkTarget("ssh://me@[2001:db8::1]:65535/x.png") == .file(TerminalFileReference(
+            path: "/x.png", host: RemoteFileHost(user: "me", name: "[2001:db8::1]", port: 65535))))
+        #expect(TerminalLinkTarget("me@[::1]:~/x.md") == .file(TerminalFileReference(
+            path: "~/x.md", host: RemoteFileHost(user: "me", name: "[::1]", port: nil))))
+        // An unrooted scp-like word keeps its old, local interpretation.
+        #expect(TerminalLinkTarget("me@build-box:docs/x.md") == .file(TerminalFileReference(path: "me@build-box:docs/x.md")))
+    }
+
+    @Test func remoteFileRefusalsDoNotBecomeLocalPaths() {
         for text in [
-            "file:///etc/hosts", "file://localhost/etc/hosts", "file://LOCALHOST/x", "file://%6Cocalhost/x",
-            "https://build-box/x", "/etc/hosts",
+            "host:/path", "ssh://host", "ssh://host/", "ssh://@host/x.md", "@host:/x.md",
+            "ssh://host/x.md?q", "ssh://host/x.md#frag", "me@host:/x.md?q", "me@host:~/x.md#frag",
+            "ssh://hоst/x.md", "me@hоst:/x.md", "file://b\u{FC}ild/x", "file://%E2%80%AEevil/x",
+            "ssh://host/x%0A.md", "me@host:/x%0A.md", "ssh://host/x%E2%80%AE.md", "me@host:~/x%E2%80%AE.md",
+            "ssh://host:0/x.md", "ssh://host:65536/x.md", "ssh://host:abc/x.md", "ssh://[not-ipv6]/x.md",
+            "ssh://me:secret@host/x.md", "ssh://host/%", "file://host/x%0A.md",
+            "file://host/x.md?q", "file://host/x.md#frag",
         ] {
-            #expect(TerminalLinkTarget.otherMachine(ofFileURL: text) == nil, "\(text)")
+            #expect(TerminalLinkTarget(text) == nil, "\(text)")
         }
         #expect(TerminalLinkTarget("file://%6Cocalhost/tmp/a.png") == .file(TerminalFileReference(path: "/tmp/a.png")))
+    }
+
+    /// A rooted local path holding `@…:/` is no scp argument: it stays a
+    /// path on the Agent's own Host.
+    @Test func aRootedLocalPathWithAnAtAndColonStaysLocal() {
+        for text in ["/tmp/me@x:/y.md", "./me@x:/y.md", "~/me@x:~/y.md"] {
+            #expect(TerminalLinkTarget(text) == .file(TerminalFileReference(path: text)), "\(text)")
+        }
+    }
+
+    @Test func printedRemoteFilesKeepTheirHostInFallbacksCopyAndConfirmation() throws {
+        let printed = "ssh://me@box/~/docs/a.md:4"
+        let file = TerminalFileReference.printed(printed)
+        #expect(file.path == "~/docs/a.md")
+        #expect(file.line == 4)
+        #expect(file.host == RemoteFileHost(user: "me", name: "box", port: nil))
+        #expect(file.fallingBack(to: ["/other.md"]).host == file.host)
+        let target = try #require(TerminalLinkTarget(printed))
+        // Copied as an `ssh:` URL that reads back as the same file.
+        #expect(target.copyableText == "ssh://me@box/~/docs/a.md")
+        let ported = try #require(TerminalLinkTarget("ssh://box:2222/tmp/a%20b:c.md"))
+        #expect(ported.copyableText == "ssh://box:2222/tmp/a%20b%3Ac.md")
+        #expect(TerminalLinkTarget(ported.copyableText) == ported)
+        #expect(target.confirmationDetail(workingDirectory: "/wrong", homeDirectory: "/home/me") == "box: /home/me/docs/a.md")
+        #expect(target.confirmationDetail(workingDirectory: "/wrong", homeDirectory: nil) == "box: ~/docs/a.md")
+        #expect(TerminalFileReference.printed("./x.md:4") == TerminalFileReference(path: "./x.md:4"))
     }
 
     /// A format character draws nothing, or reorders what is drawn: a path

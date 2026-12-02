@@ -470,7 +470,12 @@ struct AgentTerminalView: View {
         _filePreview = State(
             initialValue: TerminalFilePreviewStore(
                 read: console.previewFileReader(for: hostID),
-                resolveHome: { [console] in try await console.remoteHomeDirectory(on: hostID) }))
+                resolveHome: { [console] in try await console.remoteHomeDirectory(on: hostID) },
+                remoteHost: { [console] link in
+                    let remoteID = try await console.remoteFileHost(for: link, from: hostID)
+                    let read = await console.previewFileReader(for: remoteID)
+                    return (read, { try await console.remoteHomeDirectory(on: remoteID) })
+                }))
         let messageJump = AgentMessageJumpWiring(
             profile: .forAgentKind(agent.agent.kind)
         ) { [weak console] in
@@ -646,7 +651,6 @@ struct AgentTerminalView: View {
             filePreview.preview(file, workingDirectory: workingDirectory)
         }
         screen.onConfirmLink = { target in confirmLink(target) }
-        screen.onRefusedFileLink = { host in filePreview.refuse(.onAnotherMachine(host: host)) }
         return screen
     }
 
@@ -824,7 +828,7 @@ struct AgentTerminalView: View {
                     // Read like a tapped terminal path, against the folder
                     // its thumbnail came from.
                     listStartedPreview = true
-                    filePreview.preview(TerminalFileReference(path: file.path), workingDirectory: linkWorkingDirectory)
+                    filePreview.preview(TerminalFileReference.printed(file.path), workingDirectory: linkWorkingDirectory)
                 },
                 openLink: { link in
                     pendingListLink = link

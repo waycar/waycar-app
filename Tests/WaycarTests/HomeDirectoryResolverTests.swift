@@ -33,6 +33,30 @@ struct HomeDirectoryResolverTests {
 
     private let location = HerdrSocketLocation.defaultSession
 
+    @Test(arguments: [
+        ("vps-agents", "vps-agents"),
+        ("Workstation_01-A", "Workstation_01-A"),
+        ("vps-agents\n", "vps-agents"),
+        ("vps-agents\r", "vps-agents"),
+        (" \tvps-agents \r\n", "vps-agents"),
+        ("agents.example.invalid", "agents.example.invalid"),
+        ("vps-agents\nother-host", "vps-agents"),
+        ("vps-agents\r\nother-host", "vps-agents"),
+        ("a", "a"),
+        (String(repeating: "a", count: 253), String(repeating: "a", count: 253))
+    ])
+    func machineNameTakesTheTrimmedFirstLine(stdout: String, expected: String) {
+        #expect(HostMachineNameProbe.machineName(in: Data(stdout.utf8)) == expected)
+    }
+
+    @Test(arguments: [
+        "", "\nvalid-host", " \t\r\n", "vps agents", "vps\tagents", "vps\ragents",
+        "vps\u{0}agents", "vps\u{1B}[31m", "höst", "机器", String(repeating: "a", count: 254)
+    ])
+    func machineNameRejectsUnusableAnswers(stdout: String) {
+        #expect(HostMachineNameProbe.machineName(in: Data(stdout.utf8)) == nil)
+    }
+
     @Test func aRememberedHomeAnswersWithoutTheExec() async throws {
         let exec = HomeExec(home: "/home/new")
         let resolver = HomeDirectoryResolver(memory: RememberedFacts(homeDirectory: "/home/dev"))

@@ -9,9 +9,10 @@ struct PendingLinkConfirmation: Equatable {
     let destination: String
 
     /// Preview the path that was displayed, not a relative reference that
-    /// could resolve elsewhere after the pane changes directory.
+    /// could resolve elsewhere after the pane changes directory. A remote
+    /// target already carries its machine; its display prefix is not a path.
     var confirmedTarget: TerminalLinkTarget {
-        guard case .file(let file) = target, destination.hasPrefix("/") else { return target }
+        guard case .file(let file) = target, file.host == nil, destination.hasPrefix("/") else { return target }
         return .file(TerminalFileReference(path: destination, line: file.line, column: file.column))
     }
 }

@@ -598,6 +598,12 @@ actor CodexTransport: Transport {
     func remoteHomeDirectory() async throws -> String { try await session.remoteHomeDirectory() }
     func listDirectories(at path: String) async throws -> RemoteDirectoryListing { try await session.listDirectories(at: path) }
     func availableAgentKinds() async throws -> [SupportedAgentKind] { [.codex] }
+    /// A file link printed elsewhere may name this Host: its files are read
+    /// over the same SSH connection as any terminal Backend's.
+    func readPreviewFile(atPath path: String, maxBytes: Int) async throws -> Data {
+        try await session.readPreviewFile(atPath: path, maxBytes: maxBytes)
+    }
+    func remoteMachineName() async throws -> String? { try await session.remoteMachineName() }
 
     // MARK: No terminal or destructive thread management
 

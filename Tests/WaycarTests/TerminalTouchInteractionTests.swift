@@ -446,8 +446,8 @@ struct TerminalTouchInteractionTests {
     }
 
     /// `/tmp/a.png. Done.` previews `/tmp/a.png`, and `foo.png:12.` is a
-    /// file and its line. A `file:` link naming another machine says why
-    /// it does not open instead of seeming to do nothing.
+    /// file and its line. A `file:` link naming another machine confirms
+    /// its destination just like a local file URL.
     @Test func sentencesPositionsAndOtherMachinesAroundPaths() async throws {
         let (terminal, window, _) = try await makeTerminal()
         defer { window.isHidden = true }
@@ -470,20 +470,53 @@ struct TerminalTouchInteractionTests {
             terminal.tapLink(at: grid.point(column: 7, row: 2))
                 == .openLink(.file(TerminalFileReference(path: "foo.png", line: 12))))
 
-        // Without a way to say so, such a link stays text.
+        let remote = TerminalFileReference(
+            path: "/etc/hosts", host: RemoteFileHost(user: nil, name: "otherhost", port: nil))
+        #expect(terminal.tapLink(at: grid.point(column: 3, row: 4)) == .confirmLink(.file(remote)))
+        #expect(terminal.tapLink(at: grid.point(column: 2, row: 6)) == .confirmLink(.file(remote)))
+        terminal.onConfirmLink = nil
         #expect(terminal.tapLink(at: grid.point(column: 3, row: 4)) == nil)
-        var refused: [String] = []
-        terminal.onRefusedFileLink = { refused.append($0) }
-        #expect(terminal.tapLink(at: grid.point(column: 3, row: 4)) == .refuseFile(host: "otherhost"))
-        #expect(terminal.tapLink(at: grid.point(column: 2, row: 6)) == .refuseFile(host: "otherhost"))
-        #expect(refused.isEmpty)
-        // A tap says so, for the text and the OSC 8 link alike.
-        terminal.handleTap(at: grid.point(column: 3, row: 4))
-        terminal.handleTap(at: grid.point(column: 2, row: 6))
-        #expect(refused == ["otherhost", "otherhost"])
-        // A screen that previews nothing has no file links to refuse.
         terminal.onPreviewFile = nil
         #expect(terminal.tapLink(at: grid.point(column: 3, row: 4)) == nil)
+    }
+
+    @Test func remoteFileTapsKeepTheirMachineAcrossOneRowAndWrappedRows() async throws {
+        let (terminal, window, _) = try await makeTerminal()
+        defer { window.isHidden = true }
+        terminal.onPreviewFile = { _ in }
+        terminal.onConfirmLink = { _ in }
+        terminal.layoutIfNeeded()
+        try await settle()
+        let columns = try #require(terminal.measuredGrid?.columns)
+        let ssh = "ssh://me@box/home/me/x.md"
+        let scp = "me@box:~/docs/a.md"
+        let wrapped = "ssh://me@box/home/" + String(repeating: "a", count: columns - 20) + "/calendar.md"
+        let expected = TerminalTapAction.openLink(.file(TerminalFileReference(
+            path: String(wrapped.dropFirst("ssh://me@box".count)),
+            host: RemoteFileHost(user: "me", name: "box", port: nil))))
+        var output = "\u{1B}[?1049h\u{1B}[2J"
+        output += "\u{1B}[1;1H\(ssh)\u{1B}[3;1H\(scp)"
+        // Soft wrap and a herdr-style repaint without a wrap flag.
+        output += "\u{1B}[5;1H\(wrapped)"
+        output += "\u{1B}[8;1H\(wrapped.prefix(columns))\u{1B}[9;1H\(wrapped.dropFirst(columns))"
+        output += "\u{1B}[20;1H"
+        terminal.receive(Data(output.utf8))
+        try await settle()
+        let grid = try geometry(terminal)
+        let host = RemoteFileHost(user: "me", name: "box", port: nil)
+        for column in [2, 12, 19] {
+            #expect(terminal.tapLink(at: grid.point(column: column, row: 0)) == .openLink(.file(
+                TerminalFileReference(path: "/home/me/x.md", host: host))))
+        }
+        for column in [1, 8, 14] {
+            #expect(terminal.tapLink(at: grid.point(column: column, row: 2)) == .openLink(.file(
+                TerminalFileReference(path: "~/docs/a.md", host: host))))
+        }
+        for row in [4, 7] {
+            #expect(terminal.tapLink(at: grid.point(column: 3, row: row)) == expected)
+            #expect(terminal.tapLink(at: grid.point(column: columns - 4, row: row)) == expected)
+            #expect(terminal.tapLink(at: grid.point(column: 5, row: row + 1)) == expected)
+        }
     }
 
     /// A shell's prompt often names its directory (`~/code/x$`), which

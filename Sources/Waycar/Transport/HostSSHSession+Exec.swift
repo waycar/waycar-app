@@ -97,6 +97,20 @@ extension HostSSHSession {
         return GitBranchProbe.branch(in: result.stdout)
     }
 
+    /// One on-demand `uname -n` per connection, including an unknown name.
+    /// Callers bound their wait; the shared exec keeps its channel until it
+    /// finishes, with the ordinary request timeout and error mapping.
+    func remoteMachineName() async throws -> String? {
+        let probe = machineNameProbe
+        return try await withRequestDeadline {
+            try await probe.value {
+                let result = try await self.runExec(Self.cLocaleCommand("uname -n"))
+                guard result.exitStatus == 0, result.reachedEOF else { return nil }
+                return HostMachineNameProbe.machineName(in: result.stdout)
+            }
+        }
+    }
+
     /// A probe that runs long is CodexBar's problem, not a dead link: it
     /// surfaces as `CodexBarError.timedOut` so the Console neither redials
     /// nor replays it.
@@ -518,6 +532,20 @@ extension HostSSHSession {
             + "case ${mosh_addr##* } in \"\"|127.*|::1|::ffff:127.*) mosh_bind= ;; "
             + "*) mosh_bind=-s ;; esac; "
             + "exec mosh-server new $mosh_bind -c 256 -l LANG=en_US.UTF-8 "
+    }
+}
+
+/// The Host's own machine name from a successful `uname -n` exec.
+enum HostMachineNameProbe {
+    /// Only the first line is a name, trimmed and limited to ASCII hostname
+    /// characters; malformed, empty or over-long answers stay unknown.
+    static func machineName(in stdout: Data) -> String? {
+        let name = String(decoding: stdout.prefix { $0 != 0x0A }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...253).contains(name.count),
+            name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) })
+        else { return nil }
+        return name
     }
 }
 

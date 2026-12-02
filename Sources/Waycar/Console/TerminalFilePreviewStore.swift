@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 /// Previews a file a terminal line named, after the user tapped it.
 ///
 /// The path is resolved against the pane's working directory and the Host's
-/// home, and read through the transport's bounded preview read. A Markdown
+/// home (or the explicitly named saved Host's home, never the pane's folder),
+/// and read through the transport's bounded preview read. A Markdown
 /// file of at most ``markdownRenderMaximumBytes`` is rendered by the app in
 /// its own sheet (``markdownPreview``, #147); any other file, a larger
 /// Markdown one included, is written to a private temporary file for Quick
@@ -47,6 +48,10 @@ final class TerminalFilePreviewStore {
     /// the layout.
     nonisolated static let markdownRenderMaximumBytes = 1_048_576
 
+    typealias RemoteHost = @Sendable (RemoteFileHost) async throws -> (
+        read: PreviewFileReader, resolveHome: @Sendable () async throws -> String)
+
+    private let remoteHost: RemoteHost
     private let read: PreviewFileReader
     private let resolveHome: @Sendable () async throws -> String
     private let temporaryRoot: URL
@@ -57,11 +62,15 @@ final class TerminalFilePreviewStore {
     init(
         read: @escaping PreviewFileReader,
         resolveHome: @escaping @Sendable () async throws -> String,
+        remoteHost: @escaping RemoteHost = { host in
+            throw RemoteFilePreviewError.hostNotSaved(name: host.name)
+        },
         temporaryRoot: URL = FileManager.default.temporaryDirectory
             .appendingPathComponent("TerminalFilePreview", isDirectory: true)
     ) {
         self.read = read
         self.resolveHome = resolveHome
+        self.remoteHost = remoteHost
         self.temporaryRoot = temporaryRoot
         // Once per process, not per store: another window's store may be
         // showing a copy from this root right now.
@@ -92,13 +101,13 @@ final class TerminalFilePreviewStore {
     }
 
     private func startRead(_ file: TerminalFileReference, workingDirectory: String?, token: UInt64) {
-        task = Task { [weak self, read, resolveHome] in
+        task = Task { [weak self, read, resolveHome, remoteHost] in
             do {
                 let (data, path) = try await Self.readFirstFile(
                     of: file, workingDirectory: workingDirectory,
-                    read: read, resolveHome: resolveHome)
+                    read: read, resolveHome: resolveHome, remoteHost: remoteHost)
                 try Task.checkCancellation()
-                self?.present(data, remotePath: path, token: token)
+                self?.present(data, remotePath: path, host: file.host, token: token)
             } catch {
                 // Cancelled here: another tap, Cancel, or the detail leaving.
                 guard !Task.isCancelled else { return }
@@ -117,9 +126,16 @@ final class TerminalFilePreviewStore {
     private nonisolated static func readFirstFile(
         of file: TerminalFileReference,
         workingDirectory: String?,
-        read: PreviewFileReader,
-        resolveHome: @Sendable () async throws -> String
+        read: @escaping PreviewFileReader,
+        resolveHome: @escaping @Sendable () async throws -> String,
+        remoteHost: RemoteHost
     ) async throws -> (data: Data, path: String) {
+        let source: (read: PreviewFileReader, resolveHome: @Sendable () async throws -> String)
+        if let host = file.host {
+            source = try await remoteHost(host)
+        } else {
+            source = (read, resolveHome)
+        }
         var home: String?
         var firstFailure: RemoteFilePreviewError?
         for candidate in [file.path] + file.fallbackPaths {
@@ -128,12 +144,12 @@ final class TerminalFilePreviewStore {
             try Task.checkCancellation()
             do {
                 if home == nil, TerminalPathResolver.needsHomeDirectory(candidate) {
-                    home = try await resolveHome()
+                    home = try await source.resolveHome()
                 }
                 guard let path = TerminalPathResolver.resolve(
-                    candidate, workingDirectory: workingDirectory, homeDirectory: home)
+                    candidate, workingDirectory: file.host == nil ? workingDirectory : nil, homeDirectory: home)
                 else { throw RemoteFilePreviewError.unresolvablePath }
-                return (try await read(path, RemoteFilePreview.maximumBytes), path)
+                return (try await source.read(path, RemoteFilePreview.maximumBytes), path)
             } catch let failure as RemoteFilePreviewError where failure.leavesAnotherReadingToTry {
                 firstFailure = firstFailure ?? failure
             }
@@ -154,7 +170,11 @@ final class TerminalFilePreviewStore {
     func confirmationDetail(for target: TerminalLinkTarget, workingDirectory: String?) async -> String {
         var home: String?
         if case .file(let file) = target, TerminalPathResolver.needsHomeDirectory(file.path) {
-            home = try? await resolveHome()
+            if let host = file.host {
+                home = try? await remoteHost(host).resolveHome()
+            } else {
+                home = try? await resolveHome()
+            }
         }
         return target.confirmationDetail(workingDirectory: workingDirectory, homeDirectory: home)
     }
@@ -207,10 +227,10 @@ final class TerminalFilePreviewStore {
         let asking = markdownPreview?.id
         let (data, path) = try await Self.readFirstFile(
             of: file, workingDirectory: workingDirectory,
-            read: read, resolveHome: resolveHome)
+            read: read, resolveHome: resolveHome, remoteHost: remoteHost)
         try Task.checkCancellation()
         guard machine.acceptsLinkedRead(from: asking) else { throw CancellationError() }
-        let copy = try writeCopy(of: data, remotePath: path)
+        let copy = try writeCopy(of: data, remotePath: path, host: file.host)
         perform(machine.handle(.linkedCopyWritten(copy.directory)))
         return copy.preview
     }
@@ -227,7 +247,7 @@ final class TerminalFilePreviewStore {
         let generation = machine.contents.galleryGeneration
         let (data, path) = try await Self.readFirstFile(
             of: file, workingDirectory: workingDirectory,
-            read: read, resolveHome: resolveHome)
+            read: read, resolveHome: resolveHome, remoteHost: remoteHost)
         try Task.checkCancellation()
         guard machine.acceptsGalleryRead(from: generation) else { throw CancellationError() }
         return try writeGalleryFile(data, named: Self.localFileName(forRemotePath: path))
@@ -262,11 +282,11 @@ final class TerminalFilePreviewStore {
         return file.url
     }
 
-    private func present(_ data: Data, remotePath: String, token: UInt64) {
+    private func present(_ data: Data, remotePath: String, host: RemoteFileHost?, token: UInt64) {
         guard machine.loadingToken == token else { return }
         task = nil
         do {
-            let copy = try writeCopy(of: data, remotePath: remotePath)
+            let copy = try writeCopy(of: data, remotePath: remotePath, host: host)
             closePreviews()
             perform(machine.handle(.presented(token, copy.preview)))
             switch copy.preview {
@@ -287,7 +307,8 @@ final class TerminalFilePreviewStore {
     /// to Quick Look, so its extension picks no renderer.
     private func writeCopy(
         of data: Data,
-        remotePath: String
+        remotePath: String,
+        host: RemoteFileHost?
     ) throws -> (preview: LinkedFilePreview, directory: URL) {
         let rendersMarkdown = Self.isMarkdown(pathExtension: (remotePath as NSString).pathExtension)
             && data.count <= Self.markdownRenderMaximumBytes
@@ -298,7 +319,7 @@ final class TerminalFilePreviewStore {
         guard rendersMarkdown else { return (.quickLook(file.url), file.directory) }
         let preview = MarkdownFilePreview(
             id: UUID(), remotePath: remotePath,
-            text: String(decoding: data, as: UTF8.self), localURL: file.url)
+            text: String(decoding: data, as: UTF8.self), localURL: file.url, host: host)
         return (.markdown(preview), file.directory)
     }
 

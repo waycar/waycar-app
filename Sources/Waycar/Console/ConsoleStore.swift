@@ -1605,6 +1605,73 @@ final class ConsoleStore {
         primaryProjection(on: hostID)?.previewFileReader()
     }
 
+    private struct RemoteFileMachineName: Sendable {
+        let projection: ObjectIdentifier
+        let generation: UInt64
+        let name: String?
+    }
+
+    @ObservationIgnored private var remoteFileMachineNames: [Host.ID: RemoteFileMachineName] = [:]
+
+    /// Matches a printed machine to saved Hosts, never dialing one. An own
+    /// Host match wins, including one learned from its machine name. Probes
+    /// use only already-connected, enabled projections and fail closed under
+    /// a short deadline; an exec refusal cannot trigger transport recovery.
+    func remoteFileHost(for link: RemoteFileHost, from agentHostID: Host.ID) async throws -> Host.ID {
+        func candidates() -> [RemoteFileHostMatch.Candidate] {
+            catalog.values.map { host in
+                let projection = primaryProjection(on: host.id)
+                let cached = remoteFileMachineNames[host.id]
+                let current = projection.map {
+                    cached?.projection == ObjectIdentifier($0) && cached?.generation == $0.transportGeneration
+                } == true
+                return RemoteFileHostMatch.Candidate(
+                    id: host.id, name: host.name, address: host.address, port: host.port,
+                    username: host.username, isEnabled: host.isEnabled,
+                    isConnected: projection?.status == .connected,
+                    machineName: current ? cached?.name : nil)
+            }
+        }
+        remoteFileMachineNames = remoteFileMachineNames.filter { catalog[$0.key] != nil }
+        let initial = RemoteFileHostMatch.resolve(link, ownHostID: agentHostID, among: candidates())
+        let ownOnly: Bool
+        switch initial {
+        case .success(let id) where id == agentHostID: return id
+        case .success: ownOnly = true
+        case .failure: ownOnly = false
+        }
+        await withTaskGroup(of: (Host.ID, RemoteFileMachineName?).self) { group in
+            for host in catalog.values where host.isEnabled && (!ownOnly || host.id == agentHostID) {
+                guard let projection = primaryProjection(on: host.id), projection.status == .connected else { continue }
+                let identity = ObjectIdentifier(projection)
+                let generation = projection.transportGeneration
+                if let cached = remoteFileMachineNames[host.id],
+                   cached.projection == identity, cached.generation == generation { continue }
+                let session = projection.session
+                group.addTask {
+                    // Only an answer is remembered, an unknown name included
+                    // (`.some(nil)`); a timeout, a cancellation or a failed
+                    // exec (`nil`) is asked again by the next link. The exec's
+                    // error never reaches `withTransport`, so it cannot make
+                    // the Host's connection look broken.
+                    let answer: String?? = try? await AsyncDeadline.run(for: .seconds(3)) {
+                        try await session.withTransport(retryOnLinkFailure: false) { transport -> String?? in
+                            do { return .some(try await transport.remoteMachineName()) } catch { return nil }
+                        }
+                    }
+                    guard let name = answer else { return (host.id, nil) }
+                    return (host.id, RemoteFileMachineName(
+                        projection: identity, generation: generation, name: name))
+                }
+            }
+            for await (id, answer) in group {
+                if let answer { remoteFileMachineNames[id] = answer }
+            }
+        }
+        try Task.checkCancellation()
+        return try RemoteFileHostMatch.resolve(link, ownHostID: agentHostID, among: candidates()).get()
+    }
+
     /// Model window lookups for the terminal usage strip (#325), late-bound
     /// like `sessionFileReader(for:)`.
     func modelContextWindowResolver(for hostID: Host.ID) -> ModelContextWindowResolver {
@@ -3644,7 +3711,9 @@ final class ConsoleStore {
     /// relative paths resolved against the Host's home and the Agent's cwd),
     /// an inline transcript image through the plugin's media reader, both
     /// over the backend running the Agent, and an `https` URL on the phone
-    /// through one global transfer limit.
+    /// through one global transfer limit. A terminal strip's printed remote
+    /// file instead uses the matching saved Host's primary projection and
+    /// home, with its transfers and scratch key scoped to that Host.
     /// Concurrent requests for one item share a fetch.
     func chatMediaFile(for media: ChatMedia, agent: ConsoleAgent) async throws -> URL {
         let key: String
@@ -3654,11 +3723,27 @@ final class ConsoleStore {
         let hostID = agent.hostID
         switch media.source {
         case .hostFile(let printed):
-            let resolved = try await resolveChatMediaPath(printed, agent: agent)
-            let session = try projection(for: hostID, backend: agent.backend).session
-            let transfers = chatMediaTransfers(for: hostID)
-            cacheable = media.id.hasPrefix(ChatMedia.blobIDPrefix)
-            key = cacheable ? "blob|\(media.id)" : "\(hostID.uuidString)|file|\(resolved)"
+            let file = TerminalFileReference.printed(printed)
+            let fileHostID: Host.ID
+            let resolved: String
+            let session: EventsSession
+            if let remote = file.host {
+                fileHostID = try await remoteFileHost(for: remote, from: hostID)
+                let home = TerminalPathResolver.needsHomeDirectory(file.path)
+                    ? try await remoteHomeDirectory(on: fileHostID) : nil
+                guard let path = TerminalPathResolver.resolve(
+                    file.path, workingDirectory: nil, homeDirectory: home)
+                else { throw RemoteFilePreviewError.unresolvablePath }
+                resolved = path
+                session = try projection(for: fileHostID).session
+            } else {
+                fileHostID = hostID
+                resolved = try await resolveChatMediaPath(printed, agent: agent)
+                session = try projection(for: hostID, backend: agent.backend).session
+            }
+            let transfers = chatMediaTransfers(for: fileHostID)
+            cacheable = file.host == nil && media.id.hasPrefix(ChatMedia.blobIDPrefix)
+            key = cacheable ? "blob|\(media.id)" : "\(fileHostID.uuidString)|file|\(resolved)"
             path = resolved
             fetch = { maxBytes in
                 do {

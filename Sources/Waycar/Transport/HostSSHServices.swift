@@ -95,6 +95,7 @@ protocol HostSSHServices: AnyObject, Sendable {
     func readPreviewFile(atPath path: String, maxBytes: Int) async throws -> Data
     func modelContextWindow(selector: String) async throws -> Int?
     func gitBranch(atPath path: String) async throws -> String?
+    func remoteMachineName() async throws -> String?
     func locateCodexBar(customPath: String?) async throws -> String?
     func codexBarUsage(executablePath: String) async throws -> AIUsageReport
     func hostResourceUsage() async throws -> HostResourceUsage

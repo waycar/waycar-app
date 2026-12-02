@@ -16,6 +16,10 @@ Entries reference the issue that motivated them.
 - Move to Workspace now has **New Workspace…**. Touch and hold an agent,
   name the new Workspace, and the agent moves into it. Leave the name empty
   to use the folder's name. Works with Herdr TUI and tmux.
+- Tap a file link like `ssh://me@server/home/me/plan.md` or
+  `me@server:~/plan.md` to read it, just like a plain path. Waycar opens it
+  from the matching saved Host, and it shows in the files strip under the
+  terminal.
 
 ### Fixed
 

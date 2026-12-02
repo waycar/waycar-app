@@ -55,7 +55,20 @@ final class MarkdownLinkedFileInteraction {
     }
 
     func confirm(_ target: TerminalLinkTarget, from page: MarkdownFilePreview) {
-        send(.resolve(target, directory: page.directory))
+        let resolved: TerminalLinkTarget
+        if let host = page.host, case .file(let file) = target, file.host == nil {
+            func pathOnPage(_ path: String) -> String {
+                if TerminalPathResolver.needsHomeDirectory(path) { return path }
+                return TerminalPathResolver.resolve(
+                    path, workingDirectory: page.directory, homeDirectory: nil) ?? path
+            }
+            resolved = .file(TerminalFileReference(
+                path: pathOnPage(file.path), line: file.line, column: file.column, host: host,
+                fallbackPaths: file.fallbackPaths.map(pathOnPage)))
+        } else {
+            resolved = target
+        }
+        send(.resolve(resolved, directory: page.directory))
     }
 
     /// Called after the alert's nil write and its synchronous Open action.

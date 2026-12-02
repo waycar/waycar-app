@@ -350,6 +350,8 @@ When a coordinator splits one change across workers:
 
 - A new source or test file needs its `Waycar.xcodeproj` entries, which any
   `make` build target regenerates on the Mac: commit the regenerated project.
+  The agent host has no Xcode or xcodegen, so a branch built from there
+  keeps new types and tests in existing files.
 - A compile-only build for `generic/platform=iOS Simulator` also links
   x86_64, which the committed SSH artifacts lack: build for an iPhone
   destination, or add `ARCHS=arm64 ONLY_ACTIVE_ARCH=YES`.
@@ -400,7 +402,12 @@ When a coordinator splits one change across workers:
   before the next `setSnapshot`, emit or count baseline. That second
   snapshot reads a `setSnapshot` staged for after an action too, so an
   action that checks identity (worktree removal, move) finds its target
-  already gone (`.staleIdentity`). A step that only needs a fresh snapshot
+  already gone (`.staleIdentity`). A wait for the replacement subscribe
+  (`capturedSubscriptions`) does not mean its snapshot ran;
+  `snapshotFetchCount >= 2` does. A seeded projection's first subscribe
+  already carries the panes, so one snapshot is its whole cycle: wait for
+  `!projection.isAwaitingSnapshot` there, not `waitForInitialConsoleSync`.
+  A step that only needs a fresh snapshot
   can `await store.refreshSidebarLayouts()`, which waits for every resync.
   A reconnect is such a change: the new connection subscribes without the
   panes, snapshots, then resubscribes and snapshots again, and a

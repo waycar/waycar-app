@@ -54,6 +54,9 @@ actor HostSSHSession: HostSSHServices {
     /// (`launchPromptCapabilities()`).
     let launchPromptCapabilityProbe =
         SharedAsyncOperation<LaunchPromptWriter.ProbeAnswer>(cachesSuccess: true)
+    /// The Host's `uname -n`, asked only on demand and shared by every
+    /// backend on this connection; an unknown name (nil) is cached too.
+    let machineNameProbe = SharedAsyncOperation<String?>(cachesSuccess: true)
     /// Holds, invalidation and close (`HostSessionLifetimeMachine`).
     private var lifetime = HostSessionLifetimeMachine()
     /// False once the connection has been found invalidated or the session
