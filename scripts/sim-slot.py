@@ -311,8 +311,9 @@ def plan(state: State, config: Config, snapshot: Snapshot, owner: str, wants: li
     """The simulators to lease and None when they can be leased now, else
     stand-ins and the reason. FIFO among tickets needing capacity: each earlier
     ticket that fits reserves its simulators and room, the first that does not
-    fit holds back everyone behind it, and one with nothing it can take (all
-    held by others) blocks nobody."""
+    fit holds back everyone behind it. A ticket waiting on someone else's
+    simulator reserves its available picks, but no room, so unrelated requests
+    can still proceed; one with nothing it can take blocks nobody."""
     used = in_use(state, snapshot)
     pinned = {want for ticket in state["tickets"] for want in wants_of(ticket) if isinstance(want, str)}
     taken: set[str] = set()
@@ -323,7 +324,7 @@ def plan(state: State, config: Config, snapshot: Snapshot, owner: str, wants: li
         picks, problem = choose(state, snapshot, ticket["owner"], wants_of(ticket), taken, pinned)
         new = [udid for udid in picks if udid not in used]
         if problem or not new:
-            taken.update([] if problem else picks)
+            taken.update(udid for udid in picks if foreign(state, snapshot, ticket["owner"], udid) is None)
             continue
         ahead += 1
         full = full or load + len(new) > config.slots

@@ -226,10 +226,12 @@ expect() {
 
 # Background waiters get a start-up budget of about 60 s; the machine may be loaded.
 start_waiter() {
-    (cd "$work/$1" && exec "${SIM_SLOT:-$repo_root/scripts/sim-slot.py}" acquire --timeout 30 "$2") \
-        > "$work/$1.out" 2> "$work/$1.err" &
+    local owner=$1
+    shift
+    (cd "$work/$owner" && exec "${SIM_SLOT:-$repo_root/scripts/sim-slot.py}" acquire --timeout 30 "$@") \
+        > "$work/$owner.out" 2> "$work/$owner.err" &
     background+=("$!")
-    echo "$!" > "$work/$1.pid"
+    echo "$!" > "$work/$owner.pid"
 }
 # wait_granted <owner>: until that waiter prints its grant (a poll is 15 s),
 # then it must exit 0.
@@ -345,7 +347,7 @@ expect 0 owner-c status
 # Queue order: an earlier ticket that needs capacity keeps its room and its
 # simulator, so a later caller is refused once both don't fit (or it wants
 # that simulator), and served while both fit; one waiting on another owner's
-# simulator blocks nobody. Dead and silent tickets are dropped.
+# simulator leaves room for unrelated requests. Dead and silent tickets are dropped.
 reset order
 put_state Booted "$phone"
 true & dead=$!
@@ -591,6 +593,38 @@ put_state Booted "$phone"
 seed "{'leases': {'$phone': lease($c, 0)}, 'tickets': [ticket($sleeper, $b, ['$max', '$phone'])]}"
 expect 0 owner-a acquire --no-wait 'iPhone 17 Pro Max'
 [[ "$(cat "$work/out")" == "$max2" ]] || fail 'a pool took the copy a queued ticket pins'
+
+# A pair waiting for its iPhone keeps the free iPad for itself, even if it
+# is already booted (taking it would add no load). Later single-device
+# requests wait; unrelated models and lease renewals still make progress.
+for free_state in Shutdown Booted; do
+    reset "pair-$free_state"
+    WAYCAR_SIM_SLOTS=3
+    expect 0 owner-a acquire --no-wait 'iPhone 17 Pro Max'
+    put_state "$free_state" "$ipad"
+    start_waiter owner-b 'iPhone 17 Pro Max' 'iPad Pro 13-inch (M5)'
+    wait_queued 1 owner-b
+    for target in 'iPad Pro 13-inch (M5)' "$ipad"; do
+        expect 75 owner-c acquire --no-wait "$target"
+        grep -q 'wanted by an earlier request' "$work/err" || fail 'a blocked pair did not reserve its free iPad'
+    done
+    [[ "$(state_of "$ipad")" == "$free_state" ]] || fail 'a blocked pair booted its free iPad'
+    start_waiter owner-c 'iPad Pro 13-inch (M5)'
+    wait_queued 2 owner-c
+    start_waiter owner-d "$ipad"
+    wait_queued 3 owner-d
+    expect 0 owner-c acquire --no-wait "$phone"
+    expect 0 owner-a acquire --no-wait "$max"
+    expect 0 owner-a release --all
+    wait_granted owner-b
+    [[ "$(cat "$work/owner-b.out")" == "$max"$'\n'"$ipad" ]] || fail 'the waiting pair did not get both simulators first'
+    expect 0 owner-c acquire --no-wait "$phone"
+    expect 0 owner-a status
+    grep -q '^Simulator slots: 3/3 in use' "$work/out" || fail 'the pair or unrelated request exceeded the cap'
+    grep -q '^Queue: 2 waiting' "$work/out" || fail 'a later single-device waiter bypassed the pair'
+    kill "$(cat "$work/owner-c.pid")" "$(cat "$work/owner-d.pid")"
+    wait "$(cat "$work/owner-c.pid")" "$(cat "$work/owner-d.pid")" || true
+done
 
 # A joint request takes one of each model atomically, printed in request
 # order; with every iPhone held it leases nothing, and the cap still holds.
