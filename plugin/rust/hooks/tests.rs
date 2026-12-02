@@ -1644,7 +1644,10 @@ fn hermes_repairs_default_pyyaml_folded_commands_from_a_long_root() {
 
 #[test]
 fn hermes_mixed_or_unclassifiable_hooks_are_refused_without_changing_either_file() {
-    for foreign in ["    - command: foreign-hook\n", "    - unexpected: true\n"] {
+    for (foreign, field) in [
+        ("    - command: foreign-hook\n", "command"),
+        ("    - unexpected: true\n", "unexpected"),
+    ] {
         let host = Host::new();
         let config = host.path(".hermes/config.yaml");
         let allowlist = host.path(".hermes/shell-hooks-allowlist.json");
@@ -1660,12 +1663,195 @@ fn hermes_mixed_or_unclassifiable_hooks_are_refused_without_changing_either_file
         let row = host.install(&["hermes"]).agents.remove(0);
         let error = row.error.unwrap();
         assert!(error.contains("pre_llm_call"), "{error}");
-        assert!(error.contains(foreign.trim()), "{error}");
+        assert!(
+            error.contains(&format!("handler 2 field {field}")),
+            "{error}"
+        );
         assert_eq!(read(&config), yaml);
         assert_eq!(read(&allowlist), original_allowlist);
         host.uninstall();
         assert_eq!(read(&config), yaml);
         assert_eq!(read(&allowlist), original_allowlist);
+    }
+}
+
+// Core regression: diagnostics identify locations, never command arguments or values.
+#[test]
+fn hermes_refusals_do_not_disclose_hook_values() {
+    let secret = "EXAMPLE_PRIVATE_HOOK_CREDENTIAL";
+    for (section, location) in [
+        (
+            format!("hooks:\n  pre_llm_call:\n    - command: foreign-hook --token {secret}\n"),
+            "pre_llm_call handler 1 field command",
+        ),
+        (
+            format!(
+                "hooks:\n  pre_llm_call:\n    - command: \"'/old/bin/waycar' hook-session hermes pre_llm_call\"\n      credential: {secret}\n"
+            ),
+            "pre_llm_call handler 1 field credential",
+        ),
+        (
+            format!("hooks: {{command: foreign-hook --token {secret}}}\n"),
+            "hooks",
+        ),
+    ] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let original = format!("{HERMES_CONFIG}{section}");
+        write_text(&config, &original, 0o600);
+        let row = host.install(&["hermes"]).agents.remove(0);
+        let error = row.error.unwrap();
+        assert!(error.contains(location), "{error}");
+        assert!(!error.contains(secret), "hook value leaked");
+        assert!(!error.contains("foreign-hook"), "command leaked");
+        assert!(!error.contains("--token"), "argument leaked");
+        assert_eq!(read(&config), original);
+        assert!(!host.path(".hermes/shell-hooks-allowlist.json").exists());
+    }
+}
+
+// Core regression: adjacent shell runs are one argument, not separate words.
+#[test]
+fn hermes_shell_syntax_is_refused_and_preserved() {
+    for command in [
+        "'/custom/bin/waycar-hook'hermes blocked",
+        "'/custom/bin/waycar-hook' hermes blocked;",
+        "'/custom/bin/waycar-hook' hermes blocked && true",
+        "'/custom/bin/waycar-hook' hermes blocked | cat",
+        "/custom/$(echo x)/bin/waycar-hook hermes blocked",
+        "/custom/`echo x`/bin/waycar-hook hermes blocked",
+        "'/custom/bin/waycar-hook' hermes blocked >out",
+        "'/custom/bin/waycar-hook' hermes 'blocked'ignored",
+    ] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let original = format!(
+            "{HERMES_CONFIG}hooks:\n  on_human_input_request:\n    - command: {}\n      timeout: 10\nother: true\n",
+            crate::js_json::quote(command)
+        );
+        write_text(&config, &original, 0o600);
+        for _ in 0..2 {
+            let row = host.install(&["hermes"]).agents.remove(0);
+            assert!(row.error.is_some(), "accepted shell syntax: {command}");
+            assert!(row.changed.is_empty());
+            assert_eq!(read(&config), original);
+            assert!(!host.path(".hermes/shell-hooks-allowlist.json").exists());
+        }
+        for _ in 0..2 {
+            assert!(
+                host.uninstall()
+                    .agents
+                    .iter()
+                    .all(|row| row.changed.is_empty())
+            );
+            assert_eq!(read(&config), original);
+        }
+    }
+}
+
+// Core coverage: section boundaries do not consume adjacent settings or bytes.
+#[test]
+fn hermes_section_boundaries_preserve_surrounding_bytes() {
+    let body = concat!(
+        "hooks:\n",
+        "  # within the hooks section\n\n",
+        "  pre_llm_call:\n\n",
+        "    - command: \"'/old/bin/waycar' hook-session hermes pre_llm_call\"\n",
+        "      # within the handler\n\n",
+        "      timeout: 10\n"
+    );
+    for (prefix, section, tail) in [
+        (
+            "# prefix\nmodel: example\n\n".to_string(),
+            body.to_string(),
+            "\n# suffix\nother: true\n".to_string(),
+        ),
+        (
+            "# prefix\nmodel: example\n\n".to_string(),
+            body.trim_end_matches('\n').to_string(),
+            String::new(),
+        ),
+        (
+            "# prefix\r\nmodel: example\r\n\r\n".to_string(),
+            body.replace('\n', "\r\n"),
+            "\r\n# suffix\r\nother: true\r\n".to_string(),
+        ),
+    ] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        write_text(&config, &format!("{prefix}{section}{tail}"), 0o600);
+        let row = host.install(&["hermes"]).agents.remove(0);
+        assert!(row.installed, "{row:?}");
+        let installed = format!("{prefix}\n{}{tail}", hermes_block(Path::new(PLUGIN_ROOT)));
+        assert_eq!(read(&config), installed);
+        assert!(host.install(&["hermes"]).agents[0].changed.is_empty());
+        assert_eq!(read(&config), installed);
+        host.uninstall();
+        assert_eq!(read(&config), format!("{prefix}{tail}"));
+        assert!(
+            host.uninstall()
+                .agents
+                .iter()
+                .all(|row| row.changed.is_empty())
+        );
+        assert_eq!(read(&config), format!("{prefix}{tail}"));
+    }
+}
+
+#[test]
+fn hermes_nested_hooks_are_not_a_top_level_section() {
+    let host = Host::new();
+    let config = host.path(".hermes/config.yaml");
+    let nested =
+        "# prefix\nother:\n  hooks:\n    custom:\n      - command: foreign-hook\n# suffix\n";
+    write_text(&config, nested, 0o600);
+    assert!(
+        host.uninstall()
+            .agents
+            .iter()
+            .all(|row| row.changed.is_empty())
+    );
+    assert_eq!(read(&config), nested);
+    let row = host.install(&["hermes"]).agents.remove(0);
+    assert!(row.installed, "{row:?}");
+    let installed = format!("{nested}\n{}", hermes_block(Path::new(PLUGIN_ROOT)));
+    assert_eq!(read(&config), installed);
+    assert!(host.install(&["hermes"]).agents[0].changed.is_empty());
+    assert_eq!(read(&config), installed);
+    host.uninstall();
+    assert_eq!(read(&config), nested);
+    assert!(
+        host.uninstall()
+            .agents
+            .iter()
+            .all(|row| row.changed.is_empty())
+    );
+    assert_eq!(read(&config), nested);
+}
+
+#[test]
+fn hermes_flow_hooks_are_refused_without_writing_anything() {
+    for flow in ["[]", "{pre_llm_call: [{command: foreign-hook}]}"] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let original = format!("# prefix\nmodel: example\nhooks: {flow}\n# suffix\nother: true\n");
+        write_text(&config, &original, 0o600);
+        for _ in 0..2 {
+            let row = host.install(&["hermes"]).agents.remove(0);
+            assert!(row.error.is_some());
+            assert!(row.changed.is_empty());
+            assert_eq!(read(&config), original);
+            assert!(!host.path(".hermes/shell-hooks-allowlist.json").exists());
+        }
+        for _ in 0..2 {
+            assert!(
+                host.uninstall()
+                    .agents
+                    .iter()
+                    .all(|row| row.changed.is_empty())
+            );
+            assert_eq!(read(&config), original);
+        }
     }
 }
 

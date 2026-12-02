@@ -95,7 +95,7 @@ pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String>
         return Ok(None);
     };
     if starts.len() != 1 {
-        return Err("duplicate hooks: sections".into());
+        return Err("hooks handler 0 field hooks".into());
     }
     let mut end = start;
     for (at, (_, line)) in lines.iter().enumerate().skip(start + 1) {
@@ -121,10 +121,11 @@ pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String>
         .strip_suffix(':')
         .is_none_or(|key| key.trim_end() != "hooks")
     {
-        return Err(format!("unrecognized entry {header}"));
+        return Err("hooks handler 0 field hooks".into());
     }
     let mut event = None;
     let mut handler_indent = None;
+    let mut handler_index = 0;
     let mut commands = 0;
     let mut foreign = Vec::new();
     let mut remaining = content[1..].iter().peekable();
@@ -142,13 +143,17 @@ pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String>
             if let Some((previous, _)) = event
                 && handler_indent.is_none()
             {
-                foreign.push(format!("{previous}: empty or unrecognized handlers"));
+                foreign.push(format!("{previous} handler 0 field handlers"));
             }
             event = Some((name, indent));
             handler_indent = None;
+            handler_index = 0;
             continue;
         }
         let name = event.map_or("hooks", |(name, _)| name);
+        if trimmed == "-" || trimmed.starts_with("- ") {
+            handler_index += 1;
+        }
         if let Some(value) = trimmed.strip_prefix("- command: ")
             && event.is_some_and(|(_, event_indent)| indent >= event_indent)
             && handler_indent.is_none_or(|previous| indent == previous)
@@ -173,7 +178,7 @@ pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String>
                 remaining.next();
             }
             if !yaml_command(&value).is_some_and(|command| owned_hermes_command(&command)) {
-                foreign.push(format!("{name}: - command: {value}"));
+                foreign.push(format!("{name} handler {handler_index} field command"));
             }
         } else if let Some(timeout) = trimmed.strip_prefix("timeout: ")
             && handler_indent == indent.checked_sub(2)
@@ -181,21 +186,38 @@ pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String>
         {
             // The only other field written by Waycar or a YAML rewrite.
         } else {
-            foreign.push(format!("{name}: {trimmed}"));
+            foreign.push(format!(
+                "{name} handler {handler_index} field {}",
+                yaml_field(trimmed)
+            ));
         }
     }
     if let Some((name, _)) = event
         && handler_indent.is_none()
     {
-        foreign.push(format!("{name}: empty or unrecognized handlers"));
+        foreign.push(format!("{name} handler 0 field handlers"));
     }
     if commands == 0 && foreign.is_empty() {
-        foreign.push("hooks: empty or unrecognized handlers".into());
+        foreign.push("hooks handler 0 field handlers".into());
     }
     if !foreign.is_empty() {
         return Err(foreign.join("; "));
     }
     Ok(Some(lines[start].0..lines[end].0 + lines[end].1.len()))
+}
+
+/// Diagnostics may name fields, never their values or whole source lines.
+fn yaml_field(line: &str) -> &str {
+    let line = line.strip_prefix("- ").unwrap_or(line);
+    line.split_once(':')
+        .map(|(field, _)| field)
+        .filter(|field| {
+            !field.is_empty()
+                && field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .unwrap_or("unknown")
 }
 
 fn yaml_key_or_list(line: &str) -> bool {
@@ -231,12 +253,14 @@ fn yaml_command(value: &str) -> Option<String> {
 }
 
 fn owned_hermes_command(command: &str) -> bool {
-    let words = shell_words(command);
+    let Some(words) = simple_shell_words(command) else {
+        return false;
+    };
     match words.as_slice() {
         [program, agent, status] => {
             program.starts_with('/')
                 && program.ends_with("/bin/waycar-hook")
-                && agent == "hermes"
+                && *agent == "hermes"
                 && HERMES_ENTRIES
                     .iter()
                     .any(|(_, _, expected)| expected == status)
@@ -244,13 +268,45 @@ fn owned_hermes_command(command: &str) -> bool {
         [program, subcommand, agent, event] => {
             program.starts_with('/')
                 && program.ends_with("/bin/waycar")
-                && subcommand == "hook-session"
-                && agent == "hermes"
+                && *subcommand == "hook-session"
+                && *agent == "hermes"
                 && HERMES_ENTRIES.iter().any(|(expected, _, status)| {
                     *status == super::entries::SESSION && expected == event
                 })
         }
         _ => false,
+    }
+}
+
+/// Ownership accepts only a simple invocation with real argument separators.
+/// A single-quoted word is literal; bare words cannot contain shell syntax.
+/// Do not use Hermes's permissive mtime tokenizer below to decide ownership.
+fn simple_shell_words(command: &str) -> Option<Vec<&str>> {
+    let mut rest = command;
+    let mut words = Vec::new();
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            return Some(words);
+        }
+        let (word, tail) = if let Some(quoted) = rest.strip_prefix('\'') {
+            let end = quoted.find('\'')?;
+            (&quoted[..end], &quoted[end + 1..])
+        } else {
+            let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+            let word = &rest[..end];
+            if word.chars().any(|c| "'\"\\;&|$`<>(){}[]*?~#!".contains(c)) {
+                return None;
+            }
+            (word, &rest[end..])
+        };
+        if word.chars().any(char::is_control)
+            || (!tail.is_empty() && !tail.starts_with([' ', '\t']))
+        {
+            return None;
+        }
+        words.push(word);
+        rest = tail;
     }
 }
 
