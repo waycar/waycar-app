@@ -3601,6 +3601,8 @@ package_e2e_tests=(
     '"remote transport loss reclaims every owned native resource"'
     '"an abruptly severed weak link reclaims every owned native resource"'
     '"a severed link makes a stream-local connection report itself disconnected"'
+    '"a response-line request completed by error drain announces its write once"'
+    '"an incomplete or abandoned response-line request never announces its write"'
     '"a teardown that only runs out of its budget spares the session"'
     '"a genuine transport failure during teardown still invalidates the session"'
     '"issue 149 exec cleanup expiry invalidates allocated channels"'
@@ -3644,7 +3646,7 @@ for package_e2e_test in "${package_e2e_tests[@]}"; do
     fi
 done
 
-package_e2e_count=139
+package_e2e_count=141
 if grep -q 'Suite "Session driver resource e2e" skipped' "$package_e2e_log" \
     || grep -q 'skipped:' "$package_e2e_log" \
     || ! grep -q "Test run with $package_e2e_count tests in 10 suites passed" "$package_e2e_log" \
