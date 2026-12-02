@@ -21,3 +21,8 @@
 - **Watch out:** this agent host reaches neither the Linux testboxes nor
   their keys. A release binary or distro package in `/tmp` is the quick
   real-binary proof.
+- **Watch out:** a queued `mac_run` session step cannot be cancelled alone.
+  A review fix that lands after the steps are placed still runs the broken
+  commit first (two compile failures here, 3 min). With the queue 8 deep
+  (157 min wait), place a red step at once so the session never idles out,
+  and the green steps only after review.
