@@ -120,7 +120,7 @@ final class AttachMediaIndex {
 
     private func recordStreamPath(_ path: String) {
         // The scanner takes only paths that have a kind.
-        guard let kind = TerminalFileKind.kind(forPath: path) else { return }
+        guard let kind = TerminalFileKind.kind(forPath: TerminalFileReference.printed(path).path) else { return }
         removeViewportOnlyPrefixes(of: path)
         var sightings = 1
         if !kind.isDocument, !viewportOnlyPaths.contains(path),
@@ -162,7 +162,7 @@ final class AttachMediaIndex {
                 continue
             }
             guard insertedCount < Self.maximumPathCount,
-                  let kind = TerminalFileKind.kind(forPath: path),
+                  let kind = TerminalFileKind.kind(forPath: TerminalFileReference.printed(path).path),
                   !updated.contains(where: { $0.path != path && $0.path.hasPrefix(path) }),
                   !shown.contains(where: { $0 != path && $0.hasPrefix(path) })
             else { continue }
@@ -485,6 +485,12 @@ private struct AttachMediaPathScanner: AttachTextCandidateScanner {
     /// not part of the path.
     private static func acceptedPath(_ word: String) -> String? {
         let text = trimmingEdges(word)
+        if !TerminalLinkTarget.isFileURL(text),
+           case .file(let file)? = TerminalLinkTarget(text), file.host != nil,
+           TerminalFileKind.kind(forPath: file.path) != nil, !file.climbsBackOut
+        {
+            return text
+        }
         guard !text.contains("://"), !TerminalLinkTarget.isFileURL(text),
               !text.contains(where: { "*?[]{}$%".contains($0) }),
               case .file(let file)? = TerminalLinkTarget(text),
@@ -505,7 +511,7 @@ private struct AttachMediaPathScanner: AttachTextCandidateScanner {
 
     /// Whether `path` names the same file wherever it is resolved from.
     private static func isRooted(_ path: String) -> Bool {
-        path.hasPrefix("/") || path.hasPrefix("~/")
+        path.hasPrefix("/") || path.hasPrefix("~/") || TerminalFileReference.printed(path).host != nil
     }
 
     /// Strips what surrounds a path in prose, Markdown and the tables and

@@ -226,7 +226,6 @@ final class TerminalSurfaceRetention {
         surface?.onOpenLink = nil
         surface?.onPreviewFile = nil
         surface?.onConfirmLink = nil
-        surface?.onRefusedFileLink = nil
         surface?.onFontSizeChanged = nil
         surface?.knownLinkTargets = nil
         surface?.onKeyboardHandoffEnded = nil
@@ -286,9 +285,6 @@ struct TerminalScreenView: UIViewRepresentable {
     /// Confirms a link whose target is not its text; nil leaves such links
     /// inert.
     var onConfirmLink: ((TerminalLinkTarget) -> Void)?
-    /// Says a tapped `file:` link names another machine (its host); nil
-    /// leaves such links inert.
-    var onRefusedFileLink: ((String) -> Void)?
     /// The URLs the Agent's transcript and stream hold whole, read at a
     /// tap so a link broken across rows opens as the Attach Links list
     /// reads it; nil reads the screen alone.
@@ -318,7 +314,6 @@ struct TerminalScreenView: UIViewRepresentable {
         view.onOpenLink = { url in openURL(url) }
         view.onPreviewFile = onPreviewFile
         view.onConfirmLink = onConfirmLink
-        view.onRefusedFileLink = onRefusedFileLink
         view.knownLinkTargets = knownLinkTargets
         // Only here, never in updateUIView: the intent belongs to this
         // terminal's first appearance, not to every state change after it.
@@ -430,7 +425,6 @@ struct TerminalScreenView: UIViewRepresentable {
         view.onOpenLink = { url in openURL(url) }
         view.onPreviewFile = onPreviewFile
         view.onConfirmLink = onConfirmLink
-        view.onRefusedFileLink = onRefusedFileLink
         view.knownLinkTargets = knownLinkTargets
     }
 }
@@ -714,9 +708,6 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
     /// screen, or whose drawn text can pass for another host. While nil,
     /// such links are plain text.
     var onConfirmLink: ((TerminalLinkTarget) -> Void)?
-    /// Tells the user a tapped `file:` link names another machine, which is
-    /// never read. While nil, such links are plain text.
-    var onRefusedFileLink: ((String) -> Void)?
     /// The URLs the Agent's transcript and stream hold whole, read at a
     /// tap to settle a row break the screen alone cannot
     /// (``joinedWebLink(in:hit:found:)``); nil reads the screen alone.
@@ -2417,7 +2408,7 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
         switch action {
         case .openLink(let found), .confirmLink(let found):
             target = found
-        case .haltMomentum, .report, .refuseFile, nil:
+        case .haltMomentum, .report, nil:
             return []
         }
         let (title, symbol) = target.isFile ? ("Preview", "eye") : ("Open Link", "safari")
@@ -2453,7 +2444,7 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
         case .haltMomentum:
             stopTouchScrollMomentum()
             touchScrollAccumulator.reset()
-        case .openLink, .confirmLink, .refuseFile:
+        case .openLink, .confirmLink:
             openTappedLink(action, at: location)
         case .report(let raisesKeyboard):
             clickTouch(at: location)
@@ -2473,7 +2464,7 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
     ) -> (@MainActor () -> Void)? {
         let action = tapAction(at: point, input: .pointer(modifiers: modifiers))
         switch action {
-        case .openLink, .confirmLink, .refuseFile:
+        case .openLink, .confirmLink:
             return { [weak self] in self?.openTappedLink(action, at: point) }
         case .haltMomentum, .report:
             return nil
@@ -2533,8 +2524,7 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
     /// target, `.confirmLink` for one the screen does not faithfully show (an
     /// OSC 8 target that differs from its text, any `file:` URL, a web link
     /// with userinfo or a non-ASCII authority, a path that climbs back out
-    /// of a name with `..`), `.refuseFile` for a `file:` link to another
-    /// machine. Ghostty finds it — an OSC 8 target first,
+    /// of a name with `..`). Ghostty finds it — an OSC 8 target first,
     /// then URL and path text, soft wraps included — and
     /// ``TerminalLinkTarget`` decides what it may be. Text Ghostty cannot
     /// see whole is read off the grid: a web link broken across rows
@@ -2546,7 +2536,19 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
         // Only text drawn on screen is read off the grid — and an OSC 8
         // web link's label a cursor move split (Kilo's answer), which opens
         // as drawn only where the joined rows spell its target.
-        let drawn = hit?.isVisibleText != false
+        var drawn = hit?.isVisibleText != false
+        let path = pathRun(at: location)?.keepingPathBreaks
+        // A path matcher hit inside an scp word is not bounded as visible
+        // text (`:` precedes `~/…`), just as a hidden OSC 8 target is not.
+        // When that exact local reading is a suffix of the drawn remote
+        // file, read the remote word instead; never fetch the local suffix.
+        if let path, case .file(let remote)? = TerminalLinkTarget(path.text), remote.host != nil,
+           let hit, !TerminalLinkTarget.isFileURL(hit.target),
+           case .file(let fragment)? = found, fragment.host == nil,
+           fragment.path == hit.target, remote.path.hasSuffix(fragment.path)
+        {
+            drawn = true
+        }
         var labelsWebTarget = false
         if case .web? = found { labelsWebTarget = !drawn }
         if drawn || labelsWebTarget, let rows = pathRun(at: location, joiningRowsShortOfEdge: true),
@@ -2554,18 +2556,13 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
         {
             return linkAction(for: joined.target, raw: joined.raw, isVisibleText: true)
         }
-        let run = drawn ? pathRun(at: location)?.keepingPathBreaks : nil
+        let run = drawn ? path : nil
         if let hit, let found,
-           !found.isFile || !hit.isVisibleText || TerminalLinkTarget.isFileURL(hit.target)
+           !found.isFile || !drawn || TerminalLinkTarget.isFileURL(hit.target)
         {
             return linkAction(for: found, raw: hit.target, isVisibleText: hit.isVisibleText)
         }
-        if let hit, found == nil,
-           let host = TerminalLinkTarget.otherMachine(ofFileURL: hit.target)
-        {
-            return onPreviewFile == nil || onRefusedFileLink == nil ? nil : .refuseFile(host: host)
-        }
-        // Any other refused OSC 8 target (`ssh:`) under other text is no
+        // Any refused OSC 8 target under other text is no
         // link, whatever that text reads as.
         if let hit, found == nil, !hit.isVisibleText { return nil }
         var matched: TerminalFileReference?
@@ -2668,6 +2665,11 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
     ) -> (file: TerminalFileReference, raw: String, isVisibleText: Bool)? {
         guard onPreviewFile != nil else { return nil }
         guard let run else { return matched.map { ($0, $0.path, true) } }
+        // Ghostty may match only `/…` inside an ssh/scp word. The drawn
+        // run is authoritative for remote coordinates, on one row too.
+        if case .file(let remote)? = TerminalLinkTarget(run.text), remote.host != nil {
+            return (remote, run.text, true)
+        }
         var own = matched
         if own == nil, !run.continuesFromPreviousRow, !run.rowText.contains("/"),
            !TerminalLinkTarget.isFileURL(run.rowText),
@@ -2723,8 +2725,6 @@ final class WaycarTerminalView: UITerminalView, TerminalByteSink {
             onPreviewFile?(file)
         case .confirmLink(let target):
             onConfirmLink?(target)
-        case .refuseFile(let host):
-            onRefusedFileLink?(host)
         case .haltMomentum, .report, nil:
             break
         }

@@ -646,7 +646,6 @@ struct AgentTerminalView: View {
             filePreview.preview(file, workingDirectory: workingDirectory)
         }
         screen.onConfirmLink = { target in confirmLink(target) }
-        screen.onRefusedFileLink = { host in filePreview.refuse(.onAnotherMachine(host: host)) }
         return screen
     }
 

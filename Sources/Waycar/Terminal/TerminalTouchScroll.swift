@@ -15,9 +15,6 @@ enum TerminalTapAction: Equatable {
     /// The tap landed on a link that leads somewhere its text does not say
     /// (an OSC 8 target, a `file:` URL): show where, and let the user decide.
     case confirmLink(TerminalLinkTarget)
-    /// The tap landed on a `file:` link naming another machine: say that it
-    /// is not previewed, rather than seem to do nothing.
-    case refuseFile(host: String)
 }
 
 /// How a tap reached the terminal surface.

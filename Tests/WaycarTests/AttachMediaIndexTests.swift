@@ -16,6 +16,36 @@ struct AttachMediaIndexTests {
         return index
     }
 
+    @Test func remoteFilesAreListedAsPrintedEvenAfterACursorMove() {
+        let index = makeIndex(receiving:
+            "ssh://me@box/home/me/a.md\nme@box:~/b.pdf\n"
+                + "\u{1B}[5;1Hssh://box/tmp/c.png:12\u{1B}[7;1Hme@box:/tmp/d.md\n"
+                + "https://box/tmp/x.png file://box/tmp/x.md ssh://box/a/../x.md\n")
+        #expect(index.paths == ["me@box:/tmp/d.md", "ssh://box/tmp/c.png:12", "me@box:~/b.pdf", "ssh://me@box/home/me/a.md"])
+        #expect(index.candidates.map(\.kind) == [.markdown, .image, .pdf, .markdown])
+    }
+
+    @Test func remoteFilesWrappedByTheTerminalOrRepaintedAtTheEdgeAreReadWhole() {
+        let columns = 30
+        let path = "ssh://me@box/home/me/" + String(repeating: "a", count: 21) + "/calendar.md"
+        let head = String(path.prefix(columns))
+        let rest = String(path.dropFirst(columns))
+        let soft = AttachMediaIndex()
+        soft.gridColumns = columns
+        soft.receive(Data((path + "\r\n").utf8))
+        #expect(soft.paths == [path])
+
+        let repaint = AttachMediaIndex()
+        repaint.gridColumns = columns
+        repaint.receive(Data(("\u{1B}[1;1H" + head + "\u{1B}[2;1H" + rest + "\u{1B}[4;1H").utf8))
+        repaint.receiveViewportText(head + "\n" + rest, columns: columns)
+        #expect(repaint.paths == [path])
+
+        let screen = AttachMediaIndex()
+        screen.receiveViewportText(head + "\n" + rest, columns: columns)
+        #expect(screen.paths == [path])
+    }
+
     @Test func rootedHomeAndRelativeImagePathsAreKeptAsPrinted() {
         let index = makeIndex(
             receiving: "saved /tmp/a.png and ~/Pictures/b.JPG plus ./c.webp, out/d.heic: done\n"
