@@ -3,6 +3,7 @@ import ImageIO
 import QuickLook
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Fetches one piece of chat media to a local file
 /// (`ConsoleStore.chatMediaFile(for:agent:)`).
@@ -400,7 +401,7 @@ final class ChatMediaGroupModel {
                 do {
                     let file = try await load(item)
                     let thumbnail = await ImageThumbnail.make(
-                        for: file, kind: item.kind, maxPixelSize: maxPixelSize)
+                        for: file, kind: item.kind, mime: item.mime, maxPixelSize: maxPixelSize)
                     phases[item.id] = .loaded(file: file, thumbnail: thumbnail)
                 } catch {
                     phases[item.id] = .failed(error as? ChatMediaError)
@@ -411,15 +412,26 @@ final class ChatMediaGroupModel {
 }
 
 extension ImageThumbnail {
-    /// Decodes off the main actor: images (and files, whose type is unknown)
-    /// through ImageIO at most `maxPixelSize` on their long side, videos as
-    /// their first frame.
-    fileprivate static func make(for file: URL, kind: ChatMedia.Kind, maxPixelSize: Int) async -> ImageThumbnail? {
+    /// Decodes images through the thumbnail allowlist, videos as their first
+    /// frame. Unknown file attachments keep their document tile, without
+    /// handing any bytes to ImageIO.
+    static func make(
+        for file: URL, kind: ChatMedia.Kind, mime: String? = nil, maxPixelSize: Int,
+        decode: @escaping Decoder = decodeImage
+    ) async -> ImageThumbnail? {
         switch kind {
-        case .image, .file:
-            // A file attachment's type is unknown: an image decodes, and
-            // anything else gets no thumbnail and opens in Quick Look.
-            return await make(contentsOf: file, maxPixelSize: maxPixelSize)
+        case .file:
+            return nil
+        case .image:
+            var claimedType: UTType?
+            if let mime {
+                guard let ext = ChatMedia.fileExtension(forMIME: mime),
+                    let type = UTType(filenameExtension: ext), allowedTypes.contains(type)
+                else { return nil }
+                claimedType = type
+            }
+            return await make(
+                contentsOf: file, maxPixelSize: maxPixelSize, claimedType: claimedType, decode: decode)
         case .video:
             return await Task.detached(priority: .userInitiated) { () -> ImageThumbnail? in
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))

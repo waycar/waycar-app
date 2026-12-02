@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 
@@ -54,7 +55,74 @@ struct ImageThumbnailTests {
         Self.expectDownsampled(thumbnail.image, sourceWidth: 200, sourceHeight: 400, maxPixelSize: 100)
     }
 
+    /// Core: every intended image format reaches the decoder, from bytes
+    /// and from a file whose extension matches the format.
+    @Test(arguments: [UTType.png, .jpeg, .gif, .heic, .heif, .webP])
+    func allowedFormatsProduceThumbnails(type: UTType) async throws {
+        let data = try Self.formatData(type)
+        let file = try Self.temporaryFile(data, pathExtension: try #require(type.preferredFilenameExtension))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = DecodeProbe()
+
+        #expect(await ImageThumbnail.make(data: data, maxPixelSize: 8, decode: probe.decode) != nil)
+        #expect(await ImageThumbnail.make(contentsOf: file, maxPixelSize: 8, decode: probe.decode) != nil)
+        #expect(probe.calls == 2)
+    }
+
+    /// Core: both the bytes and file entrypoints refuse an unintended image
+    /// decoder and a non-image, including when the filename claims PNG.
+    @Test func rejectedTypesNeverReachThumbnailDecoding() async throws {
+        let tiff = try Self.encodedImage(width: 16, height: 8, type: .tiff)
+        for data in [tiff, Data("not an image".utf8)] {
+            let file = try Self.temporaryFile(data, pathExtension: "png")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let probe = DecodeProbe()
+
+            #expect(await ImageThumbnail.make(data: data, maxPixelSize: 8, decode: probe.decode) == nil)
+            #expect(await ImageThumbnail.make(contentsOf: file, maxPixelSize: 8, decode: probe.decode) == nil)
+            #expect(probe.calls == 0)
+        }
+    }
+
+    /// Core: even two allowed formats cannot be swapped by a lying extension.
+    @Test func mismatchedExtensionNeverReachesThumbnailDecoding() async throws {
+        let data = try Self.formatData(.png)
+        let file = try Self.temporaryFile(data, pathExtension: "jpg")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = DecodeProbe()
+
+        #expect(await ImageThumbnail.make(contentsOf: file, maxPixelSize: 8, decode: probe.decode) == nil)
+        #expect(probe.calls == 0)
+    }
+
     // MARK: Fixtures
+
+    static func formatData(_ type: UTType) throws -> Data {
+        if type == .webP {
+            // A solid 16×8 RGB image, encoded with libwebp's lossless encoder.
+            return try #require(Data(base64Encoded: "UklGRh4AAABXRUJQVlA4TBEAAAAvD8ABAAfQvsoUuf+BiOh/AAA="))
+        }
+        // HEIF is a container: its HEVC image is detected as HEIC even when
+        // the file is named .heif. ImageIO writes it with the HEIC encoder.
+        return try encodedImage(width: 16, height: 8, type: type == .heif ? .heic : type)
+    }
+
+    static func temporaryFile(_ data: Data, pathExtension: String) throws -> URL {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("thumbnail-\(UUID().uuidString).\(pathExtension)")
+        try data.write(to: file)
+        return file
+    }
+
+    final class DecodeProbe: Sendable {
+        private let count = Mutex(0)
+        var calls: Int { count.withLock { $0 } }
+
+        func decode(_ source: CGImageSource, options: CFDictionary) -> CGImage? {
+            count.withLock { $0 += 1 }
+            return ImageThumbnail.decodeImage(source, options: options)
+        }
+    }
 
     private static func expectDownsampled(
         _ image: CGImage, sourceWidth: Int, sourceHeight: Int, maxPixelSize: Int

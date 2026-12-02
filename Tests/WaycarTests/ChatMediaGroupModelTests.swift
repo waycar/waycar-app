@@ -142,6 +142,46 @@ struct ChatMediaGroupModelTests {
         #expect(model.visible([video], hidingFailuresOf: [video.id]) == [video])
     }
 
+    /// Core: files never enter ImageIO, even when their bytes are a valid
+    /// PNG. The fetched attachment keeps the existing document tile.
+    @Test func fileAttachmentsKeepTheirTileWithoutDecodingAnImage() async throws {
+        let file = try ImageThumbnailTests.temporaryFile(
+            ImageThumbnailTests.formatData(.png), pathExtension: "png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let attachment = ChatMedia(
+            id: "file", kind: .file, mime: "image/png", source: .hostFile(path: "/a.png"))
+        let probe = ImageThumbnailTests.DecodeProbe()
+
+        #expect(await ImageThumbnail.make(
+            for: file, kind: .file, mime: attachment.mime, maxPixelSize: 8, decode: probe.decode) == nil)
+        #expect(probe.calls == 0)
+
+        let model = ChatMediaGroupModel()
+        model.restart([attachment], using: { _ in file }, maxPixelSize: 8)
+        try await waitUntil { !model.files(of: [attachment]).isEmpty }
+        guard case .loaded(let loadedFile, let thumbnail) = model.phases[attachment.id] else {
+            Issue.record("The file attachment did not finish loading")
+            return
+        }
+        #expect(loadedFile == file)
+        #expect(thumbnail == nil)
+        #expect(model.visible([attachment], hidingFailuresOf: []) == [attachment])
+    }
+
+    /// Core: the MIME claim must match the bytes too; a matching extension
+    /// cannot hide a false MIME claim or an unsupported one.
+    @Test(arguments: ["image/jpeg", "image/tiff"])
+    func mismatchedMIMENeverReachesThumbnailDecoding(mime: String) async throws {
+        let file = try ImageThumbnailTests.temporaryFile(
+            ImageThumbnailTests.formatData(.png), pathExtension: "png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = ImageThumbnailTests.DecodeProbe()
+
+        #expect(await ImageThumbnail.make(
+            for: file, kind: .image, mime: mime, maxPixelSize: 8, decode: probe.decode) == nil)
+        #expect(probe.calls == 0)
+    }
+
     private func temporaryFile() throws -> URL {
         let file = FileManager.default.temporaryDirectory
             .appending(path: "chat-media-\(UUID().uuidString).png", directoryHint: .notDirectory)
