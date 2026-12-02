@@ -66,14 +66,19 @@ enum ConsoleBulkActions {
     }
 
     /// The Workspaces the Agents can move into, from their Host's
-    /// `workspaces`: each with at least one of them outside it (for one
-    /// Agent, every Workspace but its own).
+    /// `workspaces`: those of the Agents' own runtime, each with at least one
+    /// of them outside it (for one Agent, every Workspace but its own). A
+    /// Host lists every runtime's Workspaces together, and no runtime moves
+    /// a pane into another's, so a selection that mixes runtimes gets none.
     static func moveTargets(
         for agents: [ConsoleAgent], in workspaces: [ConsoleWorkspace]
     ) -> [ConsoleWorkspace] {
-        guard let first = agents.first, canMove(first) else { return [] }
+        guard let first = agents.first, canMove(first),
+            agents.allSatisfy({ $0.backend == first.backend })
+        else { return [] }
         return workspaces.filter { workspace in
-            agents.contains { $0.agent.workspaceID != workspace.id }
+            workspace.backend == first.backend
+                && agents.contains { $0.agent.workspaceID != workspace.id }
         }
     }
 
