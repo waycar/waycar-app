@@ -350,6 +350,8 @@ When a coordinator splits one change across workers:
 
 - A new source or test file needs its `Waycar.xcodeproj` entries, which any
   `make` build target regenerates on the Mac: commit the regenerated project.
+  The agent host has no Xcode or xcodegen, so a branch built from there
+  keeps new types and tests in existing files.
 - A compile-only build for `generic/platform=iOS Simulator` also links
   x86_64, which the committed SSH artifacts lack: build for an iPhone
   destination, or add `ARCHS=arm64 ONLY_ACTIVE_ARCH=YES`.
@@ -480,7 +482,17 @@ When a coordinator splits one change across workers:
   compare samples with the live value too: samples stable at 0 say nothing
   about an inset published since. To reproduce it, a throwaway test lists
   its simulator's processes (`sysctl` `KERN_PROC_ALL`, parent `getppid()`,
-  the test host's own `launchd_sim`) and `SIGKILL`s `InputUI`.
+  the test host's own `launchd_sim`) and `SIGKILL`s `InputUI`. First
+  responder after a run-loop turn belongs to UIKit: check it synchronously,
+  or check what the surface itself decided (`wantsKeyboard`) behind a
+  `mainQueueTurn()` barrier.
+- An XCUI failure ends the test or teardown block it happens in, even
+  inside `XCTExpectFailure` with `continueAfterFailure` on, so a retry loop
+  inside one test never retries (separate teardown blocks do), and
+  `-retry-tests-on-failure` retries at once, still inside a startup failure
+  window. mac_run's log has only pass/fail lines: read the failing call from
+  the session clone's xcresult over `ssh mac`
+  (`xcrun xcresulttool get test-results tests|activities`).
 
 **Shell**
 
