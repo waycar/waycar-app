@@ -88,14 +88,17 @@ struct MessageJumpControlAvailability: Equatable, Sendable {
     /// walk's spinner and takes no hit.
     var isEnabled: Bool
 
-    /// Shown only on the alternate screen, only when a scroll step can reach
-    /// the remote application's own history, and only for a direction that
-    /// still has somewhere to go *right now*. `herdr terminal attach` is
-    /// itself an alternate-screen client, so the first condition alone would
-    /// also put the buttons on a plain shell, where they would do nothing but
-    /// feed it cursor keys. A message jump in flight hides the other
-    /// direction and keeps its own button as progress; a scroll jump in
-    /// flight owns the shared walk, so the tab steps aside until it ends.
+    /// Shown only when a scroll step can reach the remote application's own
+    /// history and a direction still has somewhere to go *right now*. SSH
+    /// also requires the alternate screen: local shell scrollback is not a
+    /// message-jump target. Alternate screen alone is not enough either:
+    /// `herdr terminal attach` enables it, but cursor-key scroll fallbacks
+    /// would type into a plain shell. Mosh never forwards the Agent's
+    /// alternate-screen mode, so it requires an Agent pane instead. Mouse
+    /// reporting alone cannot identify one: herdr 0.9.3 enables it on shells.
+    /// A message jump in flight hides the other direction and keeps its own
+    /// button as progress; a scroll jump in flight owns the shared walk, so
+    /// the tab steps aside until it ends.
     ///
     /// The agent's status is deliberately not an input. A working agent is
     /// still scrollable, and reading earlier messages while it works is the
@@ -107,6 +110,8 @@ struct MessageJumpControlAvailability: Equatable, Sendable {
     static let hidden = Self(showsOlder: false, showsNewer: false, isEnabled: false)
 
     static func evaluate(
+        transport: TerminalSessionFlavor?,
+        isAgent: Bool,
         isAlternateScreen: Bool,
         canScrollRemoteContent: Bool,
         reach: MessageJumpReach = MessageJumpReach(),
@@ -114,7 +119,8 @@ struct MessageJumpControlAvailability: Equatable, Sendable {
     ) -> Self {
         guard runningJump?.kind != .scroll else { return .hidden }
         let runningDirection = runningJump?.direction
-        let canScroll = isAlternateScreen && canScrollRemoteContent
+        let canScroll = canScrollRemoteContent
+            && (transport == .mosh ? isAgent : isAlternateScreen)
         let showsOlder = canScroll && reach.canJumpOlder
             && (runningDirection == nil || runningDirection == .older)
         let showsNewer = canScroll && reach.canJumpNewer

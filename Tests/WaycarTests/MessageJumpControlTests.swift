@@ -62,19 +62,80 @@ struct MessageJumpControlTests {
         #expect(container.hostedFrame?.minX == lowest.minX)
     }
 
-    @Test func availabilityRequiresAlternateScreen() {
+    @Test(arguments: [TerminalSessionFlavor.ssh, nil], [false, true])
+    func sshOrUnknownTransportRequiresAlternateScreen(
+        transport: TerminalSessionFlavor?, isAgent: Bool
+    ) {
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: transport,
+                isAgent: isAgent,
                 isAlternateScreen: false,
                 canScrollRemoteContent: true)
                 == .hidden)
         // At live output only Up has somewhere to go.
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: transport,
+                isAgent: isAgent,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true)
                 == MessageJumpControlAvailability(
                     showsOlder: true, showsNewer: false, isEnabled: true))
+    }
+
+    /// Mosh carries mouse modes but not the Agent's alternate-screen mode.
+    @Test func moshShowsMessageJumpsForAScrollableAgentOnThePrimaryScreen() {
+        #expect(
+            MessageJumpControlAvailability.evaluate(
+                transport: .mosh,
+                isAgent: true,
+                isAlternateScreen: false,
+                canScrollRemoteContent: true)
+                == MessageJumpControlAvailability(
+                    showsOlder: true, showsNewer: false, isEnabled: true))
+
+        var reach = MessageJumpReach()
+        reach.noteTouchScroll(towardOlderContent: true)
+        #expect(
+            MessageJumpControlAvailability.evaluate(
+                transport: .mosh,
+                isAgent: true,
+                isAlternateScreen: false,
+                canScrollRemoteContent: true,
+                reach: reach)
+                == MessageJumpControlAvailability(
+                    showsOlder: true, showsNewer: true, isEnabled: true))
+    }
+
+    /// Herdr 0.9.3 enables mouse reporting even on a plain shell attach.
+    @Test(arguments: [false, true])
+    func moshHidesMessageJumpsForAPlainShell(isAlternateScreen: Bool) {
+        #expect(
+            MessageJumpControlAvailability.evaluate(
+                transport: .mosh,
+                isAgent: false,
+                isAlternateScreen: isAlternateScreen,
+                canScrollRemoteContent: true) == .hidden)
+    }
+
+    @Test func moshStillRequiresRemoteScrollingAndMessageReach() {
+        #expect(
+            MessageJumpControlAvailability.evaluate(
+                transport: .mosh,
+                isAgent: true,
+                isAlternateScreen: false,
+                canScrollRemoteContent: false) == .hidden)
+
+        var reach = MessageJumpReach()
+        reach.noteOlderJump(.reachedEnd, movedViewport: false)
+        #expect(
+            MessageJumpControlAvailability.evaluate(
+                transport: .mosh,
+                isAgent: true,
+                isAlternateScreen: false,
+                canScrollRemoteContent: true,
+                reach: reach) == .hidden)
     }
 
     /// A direction with no valid destination is hidden, not disabled
@@ -88,6 +149,8 @@ struct MessageJumpControlTests {
         reach.noteOlderJump(.found, movedViewport: true)
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: reach)
@@ -97,6 +160,8 @@ struct MessageJumpControlTests {
         reach.noteOlderJump(.reachedEnd, movedViewport: true)
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: reach)
@@ -106,6 +171,8 @@ struct MessageJumpControlTests {
         reach.noteNewerJump(.reachedEnd, movedViewport: true)
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: reach)
@@ -124,6 +191,8 @@ struct MessageJumpControlTests {
         #expect(!reach.canJumpNewer)
         #expect(
             !MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: reach).isVisible)
@@ -172,10 +241,14 @@ struct MessageJumpControlTests {
     @Test func availabilityRequiresAScrollableRemoteApplication() {
         #expect(
             !MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: false).isVisible)
         #expect(
             !MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: false).isEnabled)
     }
@@ -190,6 +263,8 @@ struct MessageJumpControlTests {
         displaced.noteOlderJump(.found, movedViewport: true)
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: displaced,
@@ -198,6 +273,8 @@ struct MessageJumpControlTests {
                     showsOlder: false, showsNewer: true, isEnabled: false))
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: displaced,
@@ -206,6 +283,8 @@ struct MessageJumpControlTests {
                     showsOlder: true, showsNewer: false, isEnabled: false))
         #expect(
             MessageJumpControlAvailability.evaluate(
+                transport: .ssh,
+                isAgent: true,
                 isAlternateScreen: true,
                 canScrollRemoteContent: true,
                 reach: displaced,
@@ -506,6 +585,8 @@ struct MessageJumpControlTests {
 
     @Test func availabilityDisabledMeansOverlayShouldNotHitTest() {
         let walking = MessageJumpControlAvailability.evaluate(
+            transport: .ssh,
+            isAgent: true,
             isAlternateScreen: true,
             canScrollRemoteContent: true,
             runningJump: AttachRunningJump(kind: .message, direction: .older))

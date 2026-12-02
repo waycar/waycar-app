@@ -38,8 +38,6 @@ enum TerminalMessageJumpPolicy: Equatable, Sendable {
 /// the scroll position is **remote state**, so a jump also moves the same
 /// terminal in a desktop herdr window.
 ///
-/// See `docs/research/agent-attach-message-navigation.md`.
-///
 /// `refs #268`.
 @MainActor
 final class TerminalMessageJumpController {
