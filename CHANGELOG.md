@@ -15,6 +15,7 @@ Entries reference the issue that motivated them.
 
 - Hermes hooks can now be repaired after another tool changes its settings. (#33)
 - Chat links now open only web pages and ask before opening a hidden address. (#27)
+- Workspace and terminal font choices stay visible after you pick a new one. (#29)
 - The keyboard button under an Agent now turns off when you tap it to stop
   typing. On an iPad with a narrow window, it used to stay purple.
 - On iPhone, the Back button on an Agent no longer sits under the clock,
