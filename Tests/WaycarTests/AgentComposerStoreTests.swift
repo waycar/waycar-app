@@ -36,7 +36,7 @@ struct AgentComposerStoreTests {
             ])
 
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.acknowledged)])
         #expect(await transport.agentPromptParams.count == 1)
@@ -122,7 +122,7 @@ struct AgentComposerStoreTests {
 
         store.agentStatusDidChange(.done)
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.agentBusy)])
     }
@@ -182,7 +182,7 @@ struct AgentComposerStoreTests {
 
         store.agentStatusDidChange(.working)
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.working)])
     }
@@ -210,7 +210,7 @@ struct AgentComposerStoreTests {
             await retryGate.entryCount == 1 && store.messages.first?.state == .sending
         }
         await retryGate.open()
-        await retry.value
+        _ = await retry.value
 
         #expect(store.messages.first?.text == "Please retry this")
         #expect(store.messages.first?.state == .delivered(.acknowledged))
@@ -869,13 +869,13 @@ struct AgentComposerStoreTests {
     /// with: once the launch clears, a Blocked approval takes input again.
     @Test func aClearedLaunchLetsABlockedApprovalUseTheAttach() async throws {
         let transport = ScriptedTransport()
-        var launchPending = true
+        let launch = ComposerLaunchState()
         var writes: [Data] = []
         let input = TerminalInputController()
         _ = input.beginSession { writes.append($0) }
         let store = AgentComposerStore(
             target: "w1:p1", initialStatus: .blocked,
-            isLaunchPending: { launchPending }
+            isLaunchPending: { launch.isPending }
         ) { params in
             try await transport.promptAgent(params)
         }
@@ -885,7 +885,7 @@ struct AgentComposerStoreTests {
         #expect(writes.isEmpty)
         let message = try #require(store.messages.first)
 
-        launchPending = false
+        launch.isPending = false
 
         #expect(await store.retry(message.id) == .deliveredViaAttach)
         #expect(store.messages.first?.state == .delivered(.acknowledged))
@@ -2218,6 +2218,12 @@ private actor LeaveStageCounter {
         count += 1
         return try StagedImage(path: "/tmp/leave-\(count).jpg")
     }
+}
+
+/// Mutable launch metadata read by a composer's main-actor query.
+@MainActor
+private final class ComposerLaunchState {
+    var isPending = true
 }
 
 /// Turns a composer's live status Blocked from inside its prompt closure.
