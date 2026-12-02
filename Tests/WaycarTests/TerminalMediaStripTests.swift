@@ -13,6 +13,20 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite("Terminal media strip")
 struct TerminalMediaStripTests {
+    @Test func remoteRowsShowTheFileNameAndMachineBesideItsFolder() {
+        for printed in ["ssh://me@files.example/home/me/docs/plan.md", "me@files.example:/home/me/docs/plan.md"] {
+            #expect(TerminalFilesAndLinksSheet.name(of: printed) == "plan.md")
+            #expect(TerminalFilesAndLinksSheet.folder(of: printed) == "files.example · /home/me/docs")
+            #expect(TerminalFilesAndLinksSheet.displayedFolder(of: printed)
+                == "files.example · \u{2066}/home/me/docs\u{2069}")
+            let file = TerminalStripFile(path: printed, kind: .markdown, thumbnail: nil)
+            #expect(TerminalFilesAndLinksSheet.accessibilityLabel(for: file)
+                == "plan.md, Markdown, files.example · /home/me/docs")
+        }
+        #expect(TerminalFilesAndLinksSheet.folder(of: "README.md") == "Current folder")
+        #expect(TerminalFilesAndLinksSheet.displayedFolder(of: "docs/plan.md") == "\u{2066}docs\u{2069}")
+    }
+
     @Test func everyKindCountsOncePerPathUpToTwentyFive() {
         let candidates = [
             Self.candidate("/tmp/shot.PNG"), Self.candidate("README.md"), Self.candidate("~/b.webp"),

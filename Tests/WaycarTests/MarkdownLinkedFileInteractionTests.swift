@@ -152,6 +152,37 @@ struct MarkdownLinkedFileInteractionTests {
         #expect(owner.linkedPages[next.id] == next)
     }
 
+    @Test(arguments: ["next.md", "../next.md", "~/next.md"])
+    func aRemotePageCarriesItsHostBeforeConfirmation(_ path: String) async throws {
+        let host = RemoteFileHost(user: "me", name: "files.example", port: 2222)
+        var source = page("/docs/folder/start.md")
+        source.host = host
+        var reads: [TerminalFileReference] = []
+        let expectedPath = path == "next.md" ? "/docs/folder/next.md"
+            : path == "../next.md" ? "/docs/next.md" : path
+        let expected = TerminalFileReference(path: expectedPath, line: 12, column: 3, host: host)
+        let owner = MarkdownLinkedFileInteraction(
+            loadLinkedFile: { file, _ in
+                reads.append(file)
+                return .quickLook(URL(fileURLWithPath: "/copy/next.md"))
+            },
+            confirmationDetail: { target, _ in
+                #expect(target == .file(expected))
+                return "files.example: \(expectedPath)"
+            }, failureMessage: { _ in "failure" })
+        defer { owner.disappear() }
+        owner.confirm(.file(TerminalFileReference(path: path, line: 12, column: 3)), from: source)
+        try await waitUntil { owner.pendingLink != nil }
+        let confirmation = try #require(owner.pendingLink)
+        #expect(confirmation.confirmedTarget == .file(expected))
+        #expect(reads.isEmpty)
+        owner.pendingLink = nil
+        owner.open(confirmation.confirmedTarget, openWeb: { _ in Issue.record("not a web link") })
+        owner.confirmationDidEnd()
+        try await waitUntil { owner.quickLookURL != nil }
+        #expect(reads == [expected])
+    }
+
     private func consent(_ target: TerminalLinkTarget, owner: MarkdownLinkedFileInteraction) async throws {
         owner.confirm(target, from: page("/source/README.md"))
         try await waitUntil { owner.pendingLink?.target == target }

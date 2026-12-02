@@ -225,7 +225,7 @@ final class TerminalPreviewGalleryController: NSObject, QLPreviewControllerDataS
         }
         let url = url(for: index)
         served[index] = url
-        let title = TerminalFileReference(path: model.session.files[index].path).displayName
+        let title = TerminalFileReference.printed(model.session.files[index].path).displayName
         return TerminalPreviewGalleryItem(url: url, title: title)
     }
 

@@ -198,23 +198,28 @@ struct TerminalFilesAndLinksSheet: View {
 
     /// The file's own name, or the printed path when it ends in none.
     static func name(of path: String) -> String {
-        let name = (path as NSString).lastPathComponent
+        let name = (TerminalFileReference.printed(path).path as NSString).lastPathComponent
         return name.isEmpty ? path : name
     }
 
     /// The folder as printed, or "Current folder" for a bare name, which
-    /// resolves against the pane's working directory.
+    /// resolves against the pane's working directory. A remote file's
+    /// machine name precedes its folder.
     static func folder(of path: String) -> String {
-        let folder = (path as NSString).deletingLastPathComponent
-        return folder.isEmpty ? "Current folder" : folder
+        let file = TerminalFileReference.printed(path)
+        let folder = (file.path as NSString).deletingLastPathComponent
+        let label = folder.isEmpty ? "Current folder" : folder
+        return file.host.map { "\($0.name) · \(label)" } ?? label
     }
 
     /// `folder(of:)` as the row draws it: a printed folder isolated left to
     /// right (U+2066 … U+2069), so a right-to-left name in it cannot swap
     /// its segments around, nor the row's own direction reorder them.
     static func displayedFolder(of path: String) -> String {
-        let folder = (path as NSString).deletingLastPathComponent
-        return folder.isEmpty ? Self.folder(of: path) : "\u{2066}\(folder)\u{2069}"
+        let file = TerminalFileReference.printed(path)
+        let folder = (file.path as NSString).deletingLastPathComponent
+        let label = folder.isEmpty ? "Current folder" : "\u{2066}\(folder)\u{2069}"
+        return file.host.map { "\($0.name) · \(label)" } ?? label
     }
 
     /// One element per row: "README.md, Markdown, docs".

@@ -13,6 +13,9 @@ struct MarkdownFilePreview: Identifiable, Equatable, Sendable {
     /// removes it.
     let localURL: URL
 
+    /// The printed machine coordinates, carried to links in this document.
+    var host: RemoteFileHost? = nil
+
     /// Last path component of `remotePath`, used as the sheet title.
     var name: String {
         (remotePath as NSString).lastPathComponent

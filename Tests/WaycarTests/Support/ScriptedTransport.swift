@@ -356,6 +356,18 @@ final actor ScriptedTransport: Transport {
             throw ChatTranscriptError.readerUnavailable
         }
     private var chatTranscriptReadGate: ScriptedTransportCallGate?
+    private var machineName: Result<String?, any Error> = .success(nil)
+    private(set) var remoteMachineNameCalls = 0
+
+    func setRemoteMachineName(_ result: Result<String?, any Error>) {
+        machineName = result
+    }
+
+    func remoteMachineName() async throws -> String? {
+        remoteMachineNameCalls += 1
+        return try machineName.get()
+    }
+
     /// Every whole-file read received, in order.
     private(set) var previewFileReads: [(path: String, maxBytes: Int)] = []
     private var previewFileResponder: @Sendable (String, Int) throws -> Data = { _, _ in
