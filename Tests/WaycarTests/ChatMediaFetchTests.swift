@@ -116,6 +116,32 @@ struct ChatMediaFetchTests {
         #expect(await second.remoteMachineNameCalls == 1)
     }
 
+    /// A probe that failed is not an answer: the next link asks that Host
+    /// again, while an answer (even an unknown name) is kept.
+    @Test func aFailedMachineNameProbeIsAskedAgain() async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let own = Host.fixture(address: "own.example", username: "me")
+        let remote = Host.fixture(address: "files.example", username: "me")
+        let first = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        let second = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await second.setRemoteMachineName(.failure(TransportError.timedOut))
+        let (store, _) = try await connectedHosts(
+            [own, remote], transports: [first, second], defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let link = RemoteFileHost(user: "me", name: "file-machine", port: nil)
+        await #expect(throws: RemoteFilePreviewError.hostNotSaved(name: "file-machine")) {
+            try await store.remoteFileHost(for: link, from: own.id)
+        }
+        await second.setRemoteMachineName(.success("file-machine"))
+        #expect(try await store.remoteFileHost(for: link, from: own.id) == remote.id)
+        #expect(await first.remoteMachineNameCalls == 1, "the own Host's unknown name is an answer")
+        #expect(await second.remoteMachineNameCalls == 2, "the failed probe is asked again")
+        #expect(store.primaryProjection(on: remote.id)?.status == .connected, "a failed probe leaves the link alone")
+    }
+
     @Test func theOwnHostsMachineNameWinsOverAnotherHostsAddress() async throws {
         let (defaults, cleanup) = try makeDefaults()
         defer { cleanup() }

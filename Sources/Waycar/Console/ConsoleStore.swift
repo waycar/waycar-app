@@ -1640,7 +1640,7 @@ final class ConsoleStore {
         case .success: ownOnly = true
         case .failure: ownOnly = false
         }
-        await withTaskGroup(of: (Host.ID, RemoteFileMachineName).self) { group in
+        await withTaskGroup(of: (Host.ID, RemoteFileMachineName?).self) { group in
             for host in catalog.values where host.isEnabled && (!ownOnly || host.id == agentHostID) {
                 guard let projection = primaryProjection(on: host.id), projection.status == .connected else { continue }
                 let identity = ObjectIdentifier(projection)
@@ -1649,16 +1649,24 @@ final class ConsoleStore {
                    cached.projection == identity, cached.generation == generation { continue }
                 let session = projection.session
                 group.addTask {
-                    let name = try? await AsyncDeadline.run(for: .seconds(3)) {
-                        try await session.withTransport(retryOnLinkFailure: false) { transport in
-                            try? await transport.remoteMachineName()
+                    // Only an answer is remembered, an unknown name included
+                    // (`.some(nil)`); a timeout, a cancellation or a failed
+                    // exec (`nil`) is asked again by the next link. The exec's
+                    // error never reaches `withTransport`, so it cannot make
+                    // the Host's connection look broken.
+                    let answer: String?? = try? await AsyncDeadline.run(for: .seconds(3)) {
+                        try await session.withTransport(retryOnLinkFailure: false) { transport -> String?? in
+                            do { return .some(try await transport.remoteMachineName()) } catch { return nil }
                         }
                     }
+                    guard let name = answer else { return (host.id, nil) }
                     return (host.id, RemoteFileMachineName(
                         projection: identity, generation: generation, name: name))
                 }
             }
-            for await (id, name) in group { remoteFileMachineNames[id] = name }
+            for await (id, answer) in group {
+                if let answer { remoteFileMachineNames[id] = answer }
+            }
         }
         try Task.checkCancellation()
         return try RemoteFileHostMatch.resolve(link, ownHostID: agentHostID, among: candidates()).get()
