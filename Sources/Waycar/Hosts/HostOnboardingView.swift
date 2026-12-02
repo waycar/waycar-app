@@ -276,7 +276,13 @@ struct HostOnboardingView: View {
                             Label("Reconnect", systemImage: "arrow.clockwise")
                                 .opacity(isReconnecting ? 0 : 1)
                             HStack {
-                                ProgressView()
+                                // Keep the icon's space, not an invisible
+                                // activity indicator animating between retries.
+                                Image(systemName: "arrow.clockwise")
+                                    .hidden()
+                                    .overlay {
+                                        if isReconnecting { ProgressView() }
+                                    }
                                 Text("Connecting…")
                             }
                             .opacity(isReconnecting ? 1 : 0)

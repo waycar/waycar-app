@@ -19,6 +19,7 @@ Entries reference the issue that motivated them.
 
 ### Fixed
 
+- A Host's page no longer keeps a hidden spinner running in the background. (#32)
 - Hermes hooks can now be repaired after another tool changes its settings. (#33)
 - Chat links now open only web pages and ask before opening a hidden address. (#27)
 - Workspace and terminal font choices stay visible after you pick a new one. (#29)

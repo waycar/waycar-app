@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Waycar
 
@@ -285,5 +287,121 @@ struct HostOnboardingRuntimeStartPresentationTests {
         #expect(
             presentation.footerMessage
                 == "Herdr TUI is not running on this Host.\nHerdr Core is not running on this Host.")
+    }
+}
+
+
+/// The real Host page, including the first-connect fingerprint decision.
+/// Reconnect must animate only while the Console says a request is in flight.
+@MainActor
+@Suite("Host page reconnect activity", .serialized)
+struct HostOnboardingIdleTests {
+    @Test func aTrustedSettledHostHasNoRepeatingActivityAnimation() async throws {
+        let (window, root) = try await trustedPage(reconnecting: false)
+        defer { window.isHidden = true }
+
+        try await waitUntil("the settled Host page should stop every activity indicator") {
+            root.layoutIfNeeded()
+            return Self.activityIndicators(in: root).allSatisfy { !($0.isAnimating) }
+        }
+        let repeating = Self.activityIndicators(in: root).flatMap {
+            Self.repeatingAnimations(in: $0.layer)
+        }
+        #expect(repeating.isEmpty, "Unexpected repeating activity animations: \(repeating)")
+        Self.record(window, named: "host-reconnect-idle")
+    }
+
+    @Test func aReconnectInFlightStillShowsItsSpinner() async throws {
+        let (window, root) = try await trustedPage(reconnecting: true)
+        defer { window.isHidden = true }
+
+        try await waitUntil("the reconnect in flight should have one visible, animating spinner") {
+            root.layoutIfNeeded()
+            let indicators = Self.activityIndicators(in: root)
+            return indicators.count == 1 && indicators.allSatisfy {
+                $0.isAnimating && Self.isVisible($0)
+                    && !Self.repeatingAnimations(in: $0.layer).isEmpty
+            }
+        }
+        Self.record(window, named: "host-reconnect-in-flight")
+    }
+
+    private func trustedPage(reconnecting: Bool) async throws -> (UIWindow, UIView) {
+        let host = Host.fixture(name: "Reconnect test")
+        let connector = FakeTransportConnector(
+            outcome: .connects(pingResult: .success(
+                ServerInfo(version: "0.9.5", protocolVersion: 22))),
+            presentedKeyBlob: Data("reconnect-test-host-key".utf8))
+        let secrets = InMemorySecretStore()
+        let store = HostOnboardingStore(
+            host: host, connector: connector, knownHosts: InMemoryKnownHostsStore(),
+            credentials: HostCredentialsProvider(
+                deviceKeys: DeviceKeyStore(secrets: secrets), secrets: secrets))
+        let controller = UIHostingController(rootView: NavigationStack {
+            HostOnboardingView(
+                host: host, catalog: HostStore(volatileHosts: [host]),
+                connectionStatus: .connected,
+                isManualReconnectInFlight: reconnecting, retryConnection: {}, store: store)
+        })
+        let window = try await makeTestWindow(
+            frame: CGRect(x: 0, y: 0, width: 600, height: 800), rootViewController: controller)
+        // A failed setup must not leave its window visible for another test.
+        do {
+            try await waitUntil("the first connection should ask for trust") {
+                store.pendingFingerprint != nil
+            }
+            try await waitUntil("the fingerprint dialog should be presented") {
+                controller.presentedViewController != nil
+            }
+            store.confirmFingerprint(trusted: true)
+            try await waitUntil("trust should finish the successful preflight and dismiss its dialog") {
+                store.phase == .finished && store.report?.isFullyPassed == true
+                    && controller.presentedViewController == nil
+            }
+            try await DisplayTickMonitor.shared.waitForTicks(2)
+            return (window, controller.view)
+        } catch {
+            window.isHidden = true
+            throw error
+        }
+    }
+
+    private static func activityIndicators(in view: UIView) -> [UIActivityIndicatorView] {
+        let own = (view as? UIActivityIndicatorView).map { [$0] } ?? []
+        return own + view.subviews.flatMap { activityIndicators(in: $0) }
+    }
+
+    /// Same layer-level profile that found the opacity-zero spinner: its
+    /// contents animations repeat indefinitely, even without body updates.
+    private static func repeatingAnimations(in layer: CALayer) -> [String] {
+        let own = (layer.animationKeys() ?? []).compactMap { key -> String? in
+            guard let animation = layer.animation(forKey: key),
+                animation.repeatCount > 1 || animation.repeatDuration > 0
+            else { return nil }
+            return "\(key): duration=\(animation.duration), repeat=\(animation.repeatCount)"
+        }
+        return own + (layer.sublayers ?? []).flatMap { repeatingAnimations(in: $0) }
+    }
+
+    private static func isVisible(_ view: UIView) -> Bool {
+        guard view.window != nil else { return false }
+        var ancestor: UIView? = view
+        while let current = ancestor {
+            if current.isHidden || current.alpha == 0 { return false }
+            ancestor = current.superview
+        }
+        var layer: CALayer? = view.layer
+        while let current = layer {
+            if current.isHidden || current.opacity == 0 { return false }
+            layer = current.superlayer
+        }
+        return true
+    }
+
+    private static func record(_ window: UIWindow, named name: String) {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        Attachment.record(image, named: name, as: .png)
     }
 }
