@@ -2201,7 +2201,12 @@ struct AgentComposerSendButtonTests {
             .environment(\.colorScheme, colorScheme))
         renderer.proposedSize = ProposedViewSize(width: bounds.width, height: bounds.height)
         renderer.scale = 1
-        return try #require(renderer.uiImage)
+        var image: UIImage?
+        try await waitUntil("the send button should produce an image") {
+            image = renderer.uiImage
+            return image != nil
+        }
+        return try #require(image)
     }
 
     private static func luminanceRange(in image: UIImage, unitRect: CGRect) -> Double? {
