@@ -27,14 +27,14 @@ struct ImageThumbnail: @unchecked Sendable {
         }.value
     }
 
-    /// Decodes the file at `url`; its extension and any claimed MIME type
-    /// must agree with the detected type. Neither is used as a decoder hint.
+    /// Decodes the file at `url`; its extension and any original filename or
+    /// MIME claims must agree with the detected type. None is a decoder hint.
     static func make(
-        contentsOf url: URL, maxPixelSize: Int, claimedType: UTType? = nil,
+        contentsOf url: URL, maxPixelSize: Int, claimedTypes: [UTType] = [],
         decode: @escaping Decoder = decodeImage
     ) async -> ImageThumbnail? {
         await Task.detached(priority: .userInitiated) { () -> ImageThumbnail? in
-            var claimedTypes = claimedType.map { [$0] } ?? []
+            var claimedTypes = claimedTypes
             if !url.pathExtension.isEmpty {
                 guard let type = UTType(filenameExtension: url.pathExtension) else { return nil }
                 claimedTypes.append(type)

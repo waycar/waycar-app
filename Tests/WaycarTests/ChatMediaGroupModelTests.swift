@@ -153,7 +153,7 @@ struct ChatMediaGroupModelTests {
         let probe = ImageThumbnailTests.DecodeProbe()
 
         #expect(await ImageThumbnail.make(
-            for: file, kind: .file, mime: attachment.mime, maxPixelSize: 8, decode: probe.decode) == nil)
+            for: file, media: attachment, maxPixelSize: 8, decode: probe.decode) == nil)
         #expect(probe.calls == 0)
 
         let model = ChatMediaGroupModel()
@@ -177,8 +177,10 @@ struct ChatMediaGroupModelTests {
         defer { try? FileManager.default.removeItem(at: file) }
         let probe = ImageThumbnailTests.DecodeProbe()
 
+        let attachment = ChatMedia(
+            id: "image", kind: .image, mime: mime, source: .hostFile(path: "/a.png"))
         #expect(await ImageThumbnail.make(
-            for: file, kind: .image, mime: mime, maxPixelSize: 8, decode: probe.decode) == nil)
+            for: file, media: attachment, maxPixelSize: 8, decode: probe.decode) == nil)
         #expect(probe.calls == 0)
     }
 

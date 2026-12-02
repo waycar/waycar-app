@@ -401,7 +401,7 @@ final class ChatMediaGroupModel {
                 do {
                     let file = try await load(item)
                     let thumbnail = await ImageThumbnail.make(
-                        for: file, kind: item.kind, mime: item.mime, maxPixelSize: maxPixelSize)
+                        for: file, media: item, maxPixelSize: maxPixelSize)
                     phases[item.id] = .loaded(file: file, thumbnail: thumbnail)
                 } catch {
                     phases[item.id] = .failed(error as? ChatMediaError)
@@ -416,22 +416,35 @@ extension ImageThumbnail {
     /// frame. Unknown file attachments keep their document tile, without
     /// handing any bytes to ImageIO.
     static func make(
-        for file: URL, kind: ChatMedia.Kind, mime: String? = nil, maxPixelSize: Int,
+        for file: URL, media: ChatMedia, maxPixelSize: Int,
         decode: @escaping Decoder = decodeImage
     ) async -> ImageThumbnail? {
-        switch kind {
+        switch media.kind {
         case .file:
             return nil
         case .image:
-            var claimedType: UTType?
-            if let mime {
+            var claimedTypes: [UTType] = []
+            if let mime = media.mime {
                 guard let ext = ChatMedia.fileExtension(forMIME: mime),
                     let type = UTType(filenameExtension: ext), allowedTypes.contains(type)
                 else { return nil }
-                claimedType = type
+                claimedTypes.append(type)
+            }
+            // The loader may append a sniffed extension to the original name
+            // (a.tiff → a.tiff.png). Keep the original claim too. Unknown or
+            // missing extensions make no claim; the bytes decide their type.
+            let sourceExtension: String? = switch media.source {
+            case .hostFile(let path): (path as NSString).pathExtension
+            case .web(let url): url.pathExtension
+            case .inline, .sessionInline: nil
+            }
+            if let sourceExtension, !sourceExtension.isEmpty,
+                let type = UTType(filenameExtension: sourceExtension), !type.isDynamic
+            {
+                claimedTypes.append(type)
             }
             return await make(
-                contentsOf: file, maxPixelSize: maxPixelSize, claimedType: claimedType, decode: decode)
+                contentsOf: file, maxPixelSize: maxPixelSize, claimedTypes: claimedTypes, decode: decode)
         case .video:
             return await Task.detached(priority: .userInitiated) { () -> ImageThumbnail? in
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))

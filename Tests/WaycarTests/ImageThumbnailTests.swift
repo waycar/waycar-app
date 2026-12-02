@@ -66,7 +66,12 @@ struct ImageThumbnailTests {
 
         #expect(await ImageThumbnail.make(data: data, maxPixelSize: 8, decode: probe.decode) != nil)
         #expect(await ImageThumbnail.make(contentsOf: file, maxPixelSize: 8, decode: probe.decode) != nil)
-        #expect(probe.calls == 2)
+        let attachment = ChatMedia(
+            id: "image", kind: .image, mime: type.preferredMIMEType,
+            source: .hostFile(path: "/image.\(file.pathExtension)"))
+        #expect(await ImageThumbnail.make(
+            for: file, media: attachment, maxPixelSize: 8, decode: probe.decode) != nil)
+        #expect(probe.calls == 3)
     }
 
     /// Core: both the bytes and file entrypoints refuse an unintended image
