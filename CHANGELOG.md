@@ -11,6 +11,12 @@ Entries reference the issue that motivated them.
 
 ## [Unreleased]
 
+### Added
+
+- Move to Workspace now has **New Workspace…**. Touch and hold an agent,
+  name the new Workspace, and the agent moves into it. Leave the name empty
+  to use the folder's name. Works with Herdr TUI and tmux.
+
 ### Fixed
 
 - Hermes hooks can now be repaired after another tool changes its settings. (#33)
@@ -23,3 +29,5 @@ Entries reference the issue that motivated them.
   where it was hard to tap.
 - On an iPad in a window, Back now sits to the right of the red, yellow and
   green window buttons instead of under them.
+- Move to Workspace no longer lists Workspaces from other runtimes on the
+  same computer. Moving an agent there used to fail.

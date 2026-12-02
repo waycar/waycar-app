@@ -101,7 +101,7 @@ structure, or internal names beyond protocol vocabulary.
   each diff to its stated base. A state on an older base reaches Ghostty as
   a repaint from the screen it shows to the new one, and returning to the
   app redraws the terminal from the last known screen. Against a real
-  mosh-server with every client datagram 150 ms late, 65–73 states per run
+  mosh-server with every client datagram 150 ms late, 63–73 states per run
   arrived on older bases; the terminal ended exact, where applying them on
   top left 11–18 of 24 rows wrong.
 - There is no local echo prediction (libmoshios ran `adaptive`): typing in

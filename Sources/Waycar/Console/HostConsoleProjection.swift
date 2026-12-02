@@ -818,18 +818,17 @@ final class HostConsoleProjection {
         scheduleResync()
     }
 
-    /// Moves a Pane into another Workspace (`pane.move`). The reply carries
-    /// the moved Pane's new id (herdr re-keys it); confirmation events also
-    /// trigger a resync, the post-RPC call just makes the move land without
-    /// waiting on the event round trip.
+    /// Moves a Pane into another Workspace or a new one (`pane.move`). The
+    /// reply carries the moved Pane's new id (herdr re-keys it); confirmation
+    /// events also trigger a resync, the post-RPC call just makes the move
+    /// land without waiting on the event round trip.
     @discardableResult
-    func movePane(_ paneID: String, toWorkspaceID: String) async throws -> PaneMoveResponse {
+    func movePane(
+        _ paneID: String, to destination: PaneMoveDestination
+    ) async throws -> PaneMoveResponse {
         let response = try await session.withTransport { transport in
             try await transport.movePane(
-                PaneMoveParams(
-                    destination: .newTab(
-                        PaneMoveDestinationNewTab(workspaceID: toWorkspaceID)),
-                    paneID: paneID))
+                PaneMoveParams(destination: destination, paneID: paneID))
         }
         scheduleResync()
         return response

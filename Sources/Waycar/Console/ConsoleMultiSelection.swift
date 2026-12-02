@@ -58,6 +58,30 @@ enum ConsoleBulkActions {
         return nil
     }
 
+    /// Whether an Agent can move between Workspaces: herdr's `pane.move` and
+    /// tmux's break-pane and join-pane can; herdr-core, Zellij and the chat
+    /// runtimes cannot.
+    static func canMove(_ agent: ConsoleAgent) -> Bool {
+        agent.backend == .herdr || agent.backend == .tmux
+    }
+
+    /// The Workspaces the Agents can move into, from their Host's
+    /// `workspaces`: those of the Agents' own runtime, each with at least one
+    /// of them outside it (for one Agent, every Workspace but its own). A
+    /// Host lists every runtime's Workspaces together, and no runtime moves
+    /// a pane into another's, so a selection that mixes runtimes gets none.
+    static func moveTargets(
+        for agents: [ConsoleAgent], in workspaces: [ConsoleWorkspace]
+    ) -> [ConsoleWorkspace] {
+        guard let first = agents.first, canMove(first),
+            agents.allSatisfy({ $0.backend == first.backend })
+        else { return [] }
+        return workspaces.filter { workspace in
+            workspace.backend == first.backend
+                && agents.contains { $0.agent.workspaceID != workspace.id }
+        }
+    }
+
     static func moveAvailability(for agents: [ConsoleAgent]) -> ConsoleBulkMoveAvailability {
         guard let first = agents.first else { return .unavailable }
         if agents.allSatisfy({ $0.hostID == first.hostID }) {

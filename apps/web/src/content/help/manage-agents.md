@@ -16,7 +16,7 @@ Touch and hold an agent card to see:
 - **Select**: start picking several agents. See below.
 - **Pin** or **Unpin**: keep it at the top of the list.
 - **Mark as Unread** or **Mark as Read**: see below.
-- **Move to Workspace…**: move its tab into another Workspace on the same Host. See [Workspaces](/help/workspaces).
+- **Move to Workspace…**: move its tab into another Workspace on the same Host, or into a new one with **New Workspace…**. See [Workspaces](/help/workspaces).
 - **Rename Tab…**: rename its herdr tab.
 - **Open in New Window**: on iPad, open it in its own window.
 - **Close**: close its tab.
@@ -67,7 +67,7 @@ In an open Idle agent, open the **More** menu and tap **Mark as Unread**. Waycar
 3. Use the bottom bar: **Pin**, **Mark Read** or **Mark Unread**, **Move…**, or **Close**.
 4. Tap **Done** to leave selection.
 
-Each closed card gets its own undo countdown. **Move…** only works when every checked agent is on one Host; otherwise Waycar says "Move works within one Host."
+Each closed card gets its own undo countdown. **Move…** only works when every checked agent is on one Host; otherwise Waycar says "Move works within one Host." It's also grayed out when the checked agents mix runtimes, such as herdr and tmux.
 
 ## herdr and tmux
 

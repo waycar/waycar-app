@@ -365,6 +365,12 @@ When a coordinator splits one change across workers:
 
 **Tests and CI**
 
+- A sub-second deadline that must first outlast an sshd round trip measures
+  the runner: size it with `.sshdBudget` and bound the elapsed time by the
+  deadline plus slack. `connectThrough` gives a Jump Host's forwarding open
+  and the handshake each the whole timeout, so one attempt can take about
+  twice it, and a deadline can land in either phase: the `[WaycarSSH]`
+  diagnostic lines name the phase (`handshakeDeadlinesTerminatePromptly`).
 - Never put "skipped" in a test name: `run_suite` counts `Test .* skipped`
   lines.
 - A workflow that runs only on some paths rots unseen: give it a weekly
@@ -475,6 +481,16 @@ When a coordinator splits one change across workers:
   about an inset published since. To reproduce it, a throwaway test lists
   its simulator's processes (`sysctl` `KERN_PROC_ALL`, parent `getppid()`,
   the test host's own `launchd_sim`) and `SIGKILL`s `InputUI`.
+- First responder after a run-loop turn belongs to UIKit: check it only
+  synchronously. Across a turn, check what the surface itself decided
+  (`wantsKeyboard`) behind a `mainQueueTurn()` barrier.
+- An XCUI failure ends the test or teardown block it happens in, even inside
+  `XCTExpectFailure` with `continueAfterFailure` on, so a retry loop inside
+  one test never retries (separate teardown blocks do), and
+  `-retry-tests-on-failure` retries at once, still inside a startup
+  failure's window. `mac_run`'s log has only pass/fail lines: the failing
+  call is in the xcresult's activities
+  (`xcrun xcresulttool get test-results activities`).
 
 **Shell**
 
