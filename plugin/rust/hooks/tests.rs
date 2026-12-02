@@ -1585,6 +1585,73 @@ fn hermes_repairs_unmarked_hooks_without_duplicates_and_keeps_foreign_keys() {
     }
 }
 
+// Core regression: shell_quote's escaped apostrophe is still one program word.
+#[test]
+fn hermes_repairs_unmarked_hooks_from_a_root_with_an_apostrophe() {
+    let host = Host::new();
+    let ctx = Ctx {
+        plugin_root: PathBuf::from("/it's/plugin"),
+        ..host.ctx()
+    };
+    let marked = hermes_block(&ctx.plugin_root);
+    let unmarked = marked
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let config = host.path(".hermes/config.yaml");
+    let tail = "# keep tail\nother: true\n";
+    write_text(&config, &format!("{HERMES_CONFIG}{unmarked}{tail}"), 0o600);
+    let row = install_agents(&ctx, Some(&["hermes"]))
+        .unwrap()
+        .agents
+        .remove(0);
+    assert!(row.installed, "{row:?}");
+    assert_eq!(read(&config), format!("{HERMES_CONFIG}\n{marked}{tail}"));
+    assert!(
+        install_agents(&ctx, Some(&["hermes"])).unwrap().agents[0]
+            .changed
+            .is_empty()
+    );
+    uninstall(&ctx).unwrap();
+    assert_eq!(read(&config), format!("{HERMES_CONFIG}{tail}"));
+    assert!(
+        uninstall(&ctx)
+            .unwrap()
+            .agents
+            .iter()
+            .all(|row| row.changed.is_empty())
+    );
+}
+
+#[test]
+fn hermes_uninstalls_unmarked_hooks_from_a_root_with_an_apostrophe() {
+    let host = Host::new();
+    let ctx = Ctx {
+        plugin_root: PathBuf::from("/it's/plugin"),
+        ..host.ctx()
+    };
+    let unmarked = hermes_block(&ctx.plugin_root)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let config = host.path(".hermes/config.yaml");
+    let tail = "# keep tail\nother: true\n";
+    write_text(&config, &format!("{HERMES_CONFIG}{unmarked}{tail}"), 0o600);
+    uninstall(&ctx).unwrap();
+    assert_eq!(read(&config), format!("{HERMES_CONFIG}{tail}"));
+    assert!(
+        uninstall(&ctx)
+            .unwrap()
+            .agents
+            .iter()
+            .all(|row| row.changed.is_empty())
+    );
+}
+
 // Core regression: exact PyYAML 6.0.3 yaml.dump output (default width 80)
 // for the five native hooks under /home/example/.config/herdr/plugins/waycar.
 #[test]
@@ -1715,6 +1782,8 @@ fn hermes_refusals_do_not_disclose_hook_values() {
 fn hermes_shell_syntax_is_refused_and_preserved() {
     for command in [
         "'/custom/bin/waycar-hook'hermes blocked",
+        "'/a''b/bin/waycar-hook' hermes blocked",
+        r"'/a'\''b'c'/bin/waycar-hook' hermes blocked",
         "'/custom/bin/waycar-hook' hermes blocked;",
         "'/custom/bin/waycar-hook' hermes blocked && true",
         "'/custom/bin/waycar-hook' hermes blocked | cat",

@@ -279,9 +279,10 @@ fn owned_hermes_command(command: &str) -> bool {
 }
 
 /// Ownership accepts only a simple invocation with real argument separators.
-/// A single-quoted word is literal; bare words cannot contain shell syntax.
+/// A single-quoted word is literal, with only shell_quote's apostrophe escape
+/// allowed between quoted runs. Bare words cannot contain shell syntax.
 /// Do not use Hermes's permissive mtime tokenizer below to decide ownership.
-fn simple_shell_words(command: &str) -> Option<Vec<&str>> {
+fn simple_shell_words(command: &str) -> Option<Vec<String>> {
     let mut rest = command;
     let mut words = Vec::new();
     loop {
@@ -289,16 +290,25 @@ fn simple_shell_words(command: &str) -> Option<Vec<&str>> {
         if rest.is_empty() {
             return Some(words);
         }
-        let (word, tail) = if let Some(quoted) = rest.strip_prefix('\'') {
-            let end = quoted.find('\'')?;
-            (&quoted[..end], &quoted[end + 1..])
+        let (word, tail) = if let Some(mut quoted) = rest.strip_prefix('\'') {
+            let mut word = String::new();
+            loop {
+                let end = quoted.find('\'')?;
+                word.push_str(&quoted[..end]);
+                if let Some(next) = quoted[end..].strip_prefix(r"'\''") {
+                    word.push('\'');
+                    quoted = next;
+                } else {
+                    break (word, &quoted[end + 1..]);
+                }
+            }
         } else {
             let end = rest.find([' ', '\t']).unwrap_or(rest.len());
             let word = &rest[..end];
             if word.chars().any(|c| "'\"\\;&|$`<>(){}[]*?~#!".contains(c)) {
                 return None;
             }
-            (word, &rest[end..])
+            (word.to_string(), &rest[end..])
         };
         if word.chars().any(char::is_control)
             || (!tail.is_empty() && !tail.starts_with([' ', '\t']))
