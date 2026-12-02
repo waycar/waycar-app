@@ -7,6 +7,8 @@ runners.
 Credentials are the App Store Connect API key the upload uses:
 ASC_API_KEY_ID, ASC_API_ISSUER_ID and the .p8 at ASC_API_KEY_PATH (default
 ~/.appstoreconnect/private/AuthKey_<ASC_API_KEY_ID>.p8, as in the Makefile).
+When that file is absent, ASC_API_KEY_P8 may contain the PEM text instead;
+it is piped to openssl, never written to disk. An existing file takes priority.
 A non-interactive SSH session reads no ~/.env, so Client.from_env() loads it
 first; variables already set win. ASC_APP_ID overrides the app (Waycar).
 
@@ -24,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -81,20 +84,43 @@ def der_to_raw(der):
     return r.lstrip(b"\x00").rjust(32, b"\x00") + s.lstrip(b"\x00").rjust(32, b"\x00")
 
 
-def sign_token(key_id, issuer, key_path, now):
+def sign_token(key_id, issuer, key_path, now, key_p8=None):
     """An ES256 API token, signed by openssl (the standard library has no ECDSA)."""
     header = b64(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}).encode())
     payload = b64(json.dumps({"iss": issuer, "iat": int(now), "exp": int(now) + TOKEN_LIFETIME,
                               "aud": "appstoreconnect-v1"}).encode())
     signing = header + b"." + payload
+    source = "ASC_API_KEY_P8" if key_p8 is not None else f"API key file {key_path}"
     try:
-        proc = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key_path],
-                              input=signing, capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ASCError(f"signing the API token failed: {error}")
+        command = ["openssl", "dgst", "-sha256", "-passin", "pass:", "-sign"]
+        if key_p8 is None:
+            proc = subprocess.run(command + [key_path], input=signing, capture_output=True, timeout=30)
+        else:
+            pem = key_p8.encode()
+            read_fd, write_fd = os.pipe()
+
+            def feed_key():
+                try:
+                    with os.fdopen(write_fd, "wb") as pipe:
+                        pipe.write(pem)
+                except BrokenPipeError:  # openssl may reject the key before reading it all
+                    pass
+
+            # Feed concurrently so even an oversized invalid PEM cannot fill the pipe and hang.
+            with os.fdopen(read_fd, "rb") as key:
+                writer = threading.Thread(target=feed_key)
+                writer.start()
+                try:
+                    proc = subprocess.run(command + [f"/dev/fd/{key.fileno()}"], input=signing,
+                                          pass_fds=(key.fileno(),), capture_output=True, timeout=30)
+                finally:
+                    key.close()
+                    writer.join()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        raise ASCError(f"signing the API token with {source} failed: could not run openssl") from None
     if proc.returncode != 0:
-        detail = proc.stderr.decode(errors="replace").strip()
-        raise ASCError(f"signing the API token with {key_path} failed: {detail}")
+        # Decoder diagnostics are untrusted: do not echo key material from openssl's stderr.
+        raise ASCError(f"signing the API token with {source} failed: expected an unencrypted P-256 PEM private key")
     return (signing + b"." + b64(der_to_raw(proc.stdout))).decode()
 
 
@@ -118,10 +144,11 @@ def http_error(method, path, error):
 class Client:
     def __init__(self, key_id, issuer, key_path, app_id=WAYCAR_APP_ID, timeout=30, attempts=4,
                  backoff=2.0, urlopen=urllib.request.urlopen, sleep=time.sleep, clock=time.time,
-                 sign=sign_token):
+                 sign=sign_token, key_p8=None):
         self.key_id = key_id
         self.issuer = issuer
         self.key_path = key_path
+        self.key_p8 = key_p8
         self.app_id = app_id
         self.timeout = timeout
         self.attempts = attempts
@@ -142,15 +169,18 @@ class Client:
         key_id = os.environ["ASC_API_KEY_ID"]
         key_path = os.path.expanduser(os.path.expandvars(
             os.environ.get("ASC_API_KEY_PATH") or f"~/.appstoreconnect/private/AuthKey_{key_id}.p8"))
+        key_p8 = None
         if not os.path.isfile(key_path):
-            raise ASCError(f"no API key at {key_path} (set ASC_API_KEY_PATH)")
-        return cls(key_id, os.environ["ASC_API_ISSUER_ID"], key_path,
+            key_p8 = os.environ.get("ASC_API_KEY_P8")
+            if not key_p8:
+                raise ASCError(f"no API key at {key_path} (set ASC_API_KEY_PATH or ASC_API_KEY_P8)")
+        return cls(key_id, os.environ["ASC_API_ISSUER_ID"], key_path, key_p8=key_p8,
                    app_id=os.environ.get("ASC_APP_ID") or WAYCAR_APP_ID, **options)
 
     def token(self):
         now = self.clock()
         if self._token is None or now - self._token_at >= TOKEN_REFRESH:
-            self._token = self.sign(self.key_id, self.issuer, self.key_path, now)
+            self._token = self.sign(self.key_id, self.issuer, self.key_path, now, self.key_p8)
             self._token_at = now
         return self._token
 

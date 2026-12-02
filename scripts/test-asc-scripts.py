@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/asc_client.py and scripts/asc-review-state.py.
 
-Stubs only: no network and no API key. Python 3.9 compatible, like the
-scripts (the Mac's /usr/bin/python3)."""
+No network or real credentials: signing tests generate throwaway P-256 keys
+with openssl. Python 3.9 compatible, like the scripts (the Mac's /usr/bin/python3)."""
+import base64
 import contextlib
 import http.client
 import importlib.util
@@ -63,7 +64,7 @@ def client(api, clock=lambda: 1000.0):
     sleeps = []
     signs = []
 
-    def sign(key_id, issuer, key_path, now):
+    def sign(key_id, issuer, key_path, now, key_p8=None):
         signs.append(now)
         return f"token{len(signs)}"
 
@@ -186,6 +187,124 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(asc_client.run(lambda: fail(True)), asc_client.TEMPFAIL)
         self.assertEqual(asc_client.run(lambda: fail(False)), 1)
         self.assertIn(": boom", self.stderr.getvalue())
+
+
+class SigningTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        cwd = os.getcwd()
+        os.chdir(self.directory)
+        self.addCleanup(os.chdir, cwd)
+        patch = mock.patch.dict(os.environ, {
+            "HOME": directory.name, "TMPDIR": directory.name, "PATH": os.environ.get("PATH", ""),
+            "ASC_API_KEY_ID": "KEY", "ASC_API_ISSUER_ID": "ISSUER",
+        }, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        tempdir = mock.patch.object(tempfile, "tempdir", directory.name)
+        tempdir.start()
+        self.addCleanup(tempdir.stop)
+        self.key = self.generate_key()
+        self.key_path = self.directory / "key.p8"
+        self.public_path = self.directory / "public.pem"
+        self.public_path.write_bytes(subprocess.run(
+            ["openssl", "pkey", "-pubout"], input=self.key, capture_output=True, check=True, timeout=30).stdout)
+        self.stdout = io.StringIO()
+        self.stderr = io.StringIO()
+        for redirect in (contextlib.redirect_stdout(self.stdout), contextlib.redirect_stderr(self.stderr)):
+            redirect.__enter__()
+            self.addCleanup(redirect.__exit__, None, None, None)
+
+    def generate_key(self):
+        return subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
+                              capture_output=True, check=True, timeout=30).stdout
+
+    def verify_token(self, token):
+        header, payload, signature = token.split(".")
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(header + "==")),
+                         {"alg": "ES256", "kid": "KEY", "typ": "JWT"})
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(payload + "==")),
+                         {"iss": "ISSUER", "iat": 1000, "exp": 2200, "aud": "appstoreconnect-v1"})
+        raw = base64.urlsafe_b64decode(signature + "==")
+        self.assertEqual(len(raw), 64)
+        integers = []
+        for part in (raw[:32], raw[32:]):
+            part = part.lstrip(b"\x00") or b"\x00"
+            if part[0] & 0x80:
+                part = b"\x00" + part
+            integers.append(b"\x02" + bytes([len(part)]) + part)
+        body = b"".join(integers)
+        signature_path = self.directory / "signature.der"
+        signature_path.write_bytes(b"\x30" + bytes([len(body)]) + body)
+        verified = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(self.public_path),
+                                   "-signature", str(signature_path)], input=(header + "." + payload).encode(),
+                                  capture_output=True, timeout=30)
+        self.assertEqual(verified.returncode, 0, verified.stderr.decode())
+
+    def test_file_signs_a_verifiable_token(self):
+        self.key_path.write_bytes(self.key)
+        os.environ["ASC_API_KEY_PATH"] = str(self.key_path)
+        self.verify_token(asc_client.Client.from_env(clock=lambda: 1000).token())
+
+    def test_environment_signs_without_files_or_key_in_arguments_or_logs(self):
+        os.environ["ASC_API_KEY_P8"] = self.key.decode()
+        before = set(self.directory.rglob("*"))
+        with mock.patch.object(asc_client.subprocess, "run", wraps=subprocess.run) as run, \
+                mock.patch("builtins.open", wraps=open) as opened, \
+                mock.patch.object(io, "open", wraps=io.open) as io_opened, \
+                mock.patch.object(os, "open", wraps=os.open) as fd_opened:
+            token = asc_client.Client.from_env(clock=lambda: 1000).token()
+        for call in opened.call_args_list + io_opened.call_args_list:
+            if not isinstance(call.args[0], int):  # wrapping a pipe fd does not create a file
+                mode = call.args[1] if len(call.args) > 1 else call.kwargs.get("mode", "r")
+                self.assertFalse(any(flag in mode for flag in "wax+"))
+        for call in fd_opened.call_args_list:
+            flags = call.args[1] if len(call.args) > 1 else call.kwargs["flags"]
+            self.assertFalse(flags & os.O_CREAT)
+        self.assertEqual(set(self.directory.rglob("*")), before)
+        self.assertEqual(os.getcwd(), str(self.directory))
+        self.assertEqual(self.stdout.getvalue() + self.stderr.getvalue(), "")
+        for call in run.call_args_list:
+            for line in self.key.decode().splitlines():
+                self.assertNotIn(line, repr(call.args))
+        self.verify_token(token)
+
+    def test_file_wins_over_a_different_environment_key(self):
+        self.key_path.write_bytes(self.key)
+        os.environ["ASC_API_KEY_PATH"] = str(self.key_path)
+        os.environ["ASC_API_KEY_P8"] = self.generate_key().decode()
+        self.verify_token(asc_client.Client.from_env(clock=lambda: 1000).token())
+
+    def test_missing_key_names_both_credential_sources(self):
+        with self.assertRaises(asc_client.ASCError) as caught:
+            asc_client.Client.from_env()
+        self.assertIn("no API key", str(caught.exception))
+        self.assertIn("ASC_API_KEY_PATH", str(caught.exception))
+        self.assertIn("ASC_API_KEY_P8", str(caught.exception))
+
+    def test_invalid_keys_fail_clearly_without_key_text(self):
+        invalid = self.key.decode().replace("PRIVATE", "INVALID", 1)
+        for source in ("file", "environment"):
+            with self.subTest(source=source):
+                os.environ.pop("ASC_API_KEY_PATH", None)
+                os.environ.pop("ASC_API_KEY_P8", None)
+                if source == "file":
+                    self.key_path.write_text(invalid)
+                    os.environ["ASC_API_KEY_PATH"] = str(self.key_path)
+                else:
+                    self.key_path.unlink()
+                    os.environ["ASC_API_KEY_P8"] = invalid
+                with self.assertRaises(asc_client.ASCError) as caught:
+                    asc_client.Client.from_env(clock=lambda: 1000).token()
+                message = str(caught.exception)
+                self.assertIn("signing the API token", message)
+                self.assertIn("failed", message)
+                self.assertIn("PEM", message)
+                output = message + self.stdout.getvalue() + self.stderr.getvalue()
+                for line in invalid.splitlines():
+                    self.assertNotIn(line, output)
 
 
 class EnvTests(unittest.TestCase):
