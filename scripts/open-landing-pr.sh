@@ -271,7 +271,10 @@ fi
 
 changed=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)') ||
     die "could not read PR #$pr's files"
-expected=$(printf '%s\n' "$changed" | python3 "$here/landing-workflows.py" "$head") || die "could not read the workflows at ${head:0:7}"
+# GitHub runs a PR's workflows as its merge ref has them, so read them there.
+merged=$(git merge-tree --write-tree "refs/remotes/$remote/main" "$head") || die "local main does not merge cleanly into $remote/main"
+expected=$(printf '%s\n' "$changed" | python3 "$here/landing-workflows.py" "${merged%%$'\n'*}") ||
+    die "could not read the workflows of PR #$pr's merge"
 
 # Waits for a run of every workflow the PR starts (one GitHub registers late
 # is waited for, not missed), for every check run, commit status and

@@ -355,6 +355,24 @@ run --id 105 --merge
 check "then it merges" [ "$status" = 0 ]
 green
 
+# A workflow main gained after local main branched counts: GitHub runs the merge ref's.
+git -C "$other" pull -q --no-rebase origin main
+printf 'name: Late\non:\n  pull_request:\n    paths: [late/**]\n' >"$other/.github/workflows/late.yml"
+git -C "$other" add .github
+git -C "$other" commit -q -m "ci: a workflow main gains on GitHub"
+git -C "$other" push -q origin main
+mkdir -p late
+echo x >late/x
+git add late
+git commit -q -m "feat: touches late/"
+run --id 111 --merge --deadline 0
+check "a workflow only main has is waited for" grep -q "still waiting for: .github/workflows/late.yml (not started)\. Run" "$T/err"
+jq '. + [{"name":"Late","path":".github/workflows/late.yml","event":"pull_request","head_branch":"__BRANCH__","status":"completed","conclusion":"success"}]' "$FAKE/runs.json" >"$FAKE/r" && mv "$FAKE/r" "$FAKE/runs.json"
+run --id 111 --merge
+check "then it merges with main's new workflow" [ "$status" = 0 ]
+check "and local main has it" git cat-file -e main:.github/workflows/late.yml
+green
+
 # .github/ changes are merged by hand; a rerun cleans up.
 mkdir -p .github
 echo template >.github/pull_request_template.md
@@ -364,9 +382,9 @@ c6=$(git rev-parse HEAD)
 before=$(merges)
 run --id 106 --merge
 check ".github/ stops it before the merge" [ "$status" = 1 ]
-check "it gives the hand merge" grep -q "merge it by hand (gh pr merge 6 --repo $repo --merge --match-head-commit $c6)" "$T/err"
+check "it gives the hand merge" grep -q "merge it by hand (gh pr merge 7 --repo $repo --merge --match-head-commit $c6)" "$T/err"
 check ".github/ merges nothing" [ "$(merges)" = "$before" ]
-gh pr merge 6 --repo "$repo" --merge --match-head-commit "$c6"
+gh pr merge 7 --repo "$repo" --merge --match-head-commit "$c6"
 run --id 106 --merge
 check "a rerun after the hand merge cleans up" [ "$status" = 0 ]
 check "it deleted the branch" [ -z "$(origin_tip land/106)" ]
@@ -444,12 +462,14 @@ printf 'on:\n  pull_request:\n    branches: [release]\n' >"$wf/.github/workflows
 printf 'on:\n  pull_request:\n    types: [closed]\n' >"$wf/.github/workflows/closed.yml"
 printf 'on: [push, pull_request]\n' >"$wf/.github/workflows/inline.yml"
 printf 'on:\n  pull_request_target:\n' >"$wf/.github/workflows/target.yml"
+printf 'on:\n  pull_request: {paths: [nowhere/**]}\n' >"$wf/.github/workflows/flow.yml"
+printf '"on":\n    pull_request:\n' >"$wf/.github/workflows/indented.yml"
 git -C "$wf" add .github
 git -C "$wf" commit -q -m workflows
 starts() { (cd "$wf" && printf '%s\n' "$@" | python3 "$scripts/landing-workflows.py" HEAD | sed 's|.github/workflows/||' | paste -sd ' '); }
-check "paths with a negation" [ "$(starts docs/a.md)" = "inline.yml negated.yml" ]
-check "a negated path does not start it" [ "$(starts docs/private/a.md)" = "inline.yml" ]
-check "paths-ignore starts it for one file left over" [ "$(starts docs/private/a.md src/x.c)" = "ignore.yml inline.yml" ]
+check "paths with a negation" [ "$(starts docs/a.md)" = "flow.yml indented.yml inline.yml negated.yml" ]
+check "a negated path does not start it" [ "$(starts docs/private/a.md)" = "flow.yml indented.yml inline.yml" ]
+check "paths-ignore starts it for one file left over" [ "$(starts docs/private/a.md src/x.c)" = "flow.yml ignore.yml indented.yml inline.yml" ]
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

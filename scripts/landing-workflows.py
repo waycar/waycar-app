@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Which workflows a pull request against main starts, by their pull_request trigger.
 
-    git diff --name-only <base>...<head> | scripts/landing-workflows.py <head>
+    git diff --name-only <base>...<head> | scripts/landing-workflows.py <tree>
 
-Prints the path of every `.github/workflows/*.yml` at <head> whose `on.pull_request` trigger accepts a PR into
+<tree> is the PR's merge result (`git merge-tree --write-tree <base> <head>`): GitHub reads a pull_request
+workflow from the PR's merge ref, so a workflow main gained after the head branched counts too.
+Prints the path of every `.github/workflows/*.yml` in <tree> whose `on.pull_request` trigger accepts a PR into
 `main` changing the files listed on stdin, by GitHub's filter rules: `branches` and `branches-ignore` against main,
 `types` (the default opened, synchronize and reopened), `paths` (some file matches) and `paths-ignore` (some file
 is left over). In a pattern `*` stops at `/`, `**` does not, `?` is one character, a leading `!` negates, and the
@@ -11,7 +13,8 @@ last matching pattern decides. scripts/open-landing-pr.sh waits for a run of eac
 GitHub has not registered yet is waited for rather than missed.
 
 It reads the block style the workflows here use (`on:` at the top, two-space keys, `- item` lists or `[a, b]`);
-it needs no YAML library.
+it needs no YAML library. A file that names pull_request in a shape it does not read counts as started: the
+script then waits for a run that may never come and stops at its deadline, never merges past one.
 """
 
 from __future__ import annotations
@@ -72,18 +75,24 @@ def items(trigger: Lines, indent: int, key: str) -> list[str] | None:
     return [value(t[1:]) for _, t in children(trigger, at) if t.startswith("-")]
 
 
+PULL_REQUEST = re.compile(r"\bpull_request\b(?!_)")
+
+
 def starts(text: str, files: list[str]) -> bool:
     lines = lines_of(text)
+    named = PULL_REQUEST.search(text) is not None
     on = key_at(lines, 0, "on")
     if on is None:
-        return False
+        return named
     inline = lines[on][1].split(":", 1)[1].split(" #")[0]
-    if inline.strip():  # on: pull_request, on: [push, pull_request]
-        return re.search(r"\bpull_request\b(?!_)", inline) is not None
+    if inline.strip():  # on: pull_request, on: [push, pull_request], or a flow mapping
+        return PULL_REQUEST.search(inline) is not None
     block = children(lines, on)
     at = key_at(block, 2, "pull_request")
     if at is None:
-        return False
+        return any(PULL_REQUEST.search(t) for _, t in block)
+    if value(block[at][1].split(":", 1)[1]) not in ("", "{}", "null", "~"):
+        return True  # pull_request: {paths: [...]} and other shapes it does not read
     trigger = children(block, at)
     branches, branches_ignore = items(trigger, 4, "branches"), items(trigger, 4, "branches-ignore")
     if branches is not None and not matches("main", branches):
@@ -109,12 +118,12 @@ def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
         return 2
-    head = sys.argv[1]
+    tree = sys.argv[1]
     files = [f for f in sys.stdin.read().splitlines() if f]
-    listing = subprocess.run(["git", "ls-tree", "--name-only", f"{head}:.github/workflows"], capture_output=True, text=True)
+    listing = subprocess.run(["git", "ls-tree", "--name-only", f"{tree}:.github/workflows"], capture_output=True, text=True)
     for name in listing.stdout.split():
         path = f".github/workflows/{name}"
-        if name.endswith((".yml", ".yaml")) and starts(git("show", f"{head}:{path}"), files):
+        if name.endswith((".yml", ".yaml")) and starts(git("show", f"{tree}:{path}"), files):
             print(path)
     return 0
 
