@@ -1,7 +1,185 @@
 import Foundation
+import Observation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Waycar
+
+@MainActor
+@Suite("Chat message text: links", .serialized)
+struct ChatMessageTextLinkTests {
+    @Test func webLinksOpen() async throws {
+        for scheme in ["http", "https"] {
+            let url = try #require(URL(string: "\(scheme)://example.com/path"))
+            // Formatting can split attribute runs, but not the visible label.
+            let text = ChatMessageText.attributed("[\(scheme)://**example.com**/path](\(url.absoluteString))")
+            var opened: [URL] = []
+            var confirmed: [TerminalLinkTarget] = []
+            var accepted: Bool?
+            let action = ChatMessageText.linkAction(in: text, open: { opened.append($0) }) {
+                confirmed.append($0)
+            }
+            action(url) { accepted = $0 }
+            try await waitUntil { accepted != nil }
+            #expect(accepted == true)
+            #expect(opened == [url])
+            #expect(confirmed.isEmpty)
+        }
+    }
+
+    @Test func nonWebSchemesAreDiscarded() async throws {
+        for raw in ["file:///etc/hosts", "tel:12345", "waycar://agent", "javascript:alert(1)"] {
+            let url = try #require(URL(string: raw))
+            let text = ChatMessageText.attributed("[Open](\(raw))")
+            var opened: [URL] = []
+            var confirmed: [TerminalLinkTarget] = []
+            var accepted: Bool?
+            let action = ChatMessageText.linkAction(in: text, open: { opened.append($0) }) {
+                confirmed.append($0)
+            }
+            action(url) { accepted = $0 }
+            try await waitUntil { accepted != nil }
+            #expect(accepted == false)
+            #expect(opened.isEmpty)
+            #expect(confirmed.isEmpty)
+        }
+    }
+
+    @Test func hiddenDestinationsNeedConfirmation() async throws {
+        let url = try #require(URL(string: "https://real.example/path"))
+        for label in ["https://other.example/path", "real.example", "Read more"] {
+            let text = ChatMessageText.attributed("[\(label)](\(url.absoluteString))")
+            var opened: [URL] = []
+            var confirmed: [TerminalLinkTarget] = []
+            var accepted: Bool?
+            let action = ChatMessageText.linkAction(in: text, open: { opened.append($0) }) {
+                confirmed.append($0)
+            }
+            action(url) { accepted = $0 }
+            try await waitUntil { accepted != nil }
+            #expect(accepted == true)
+            #expect(opened.isEmpty)
+            #expect(confirmed == [.web(url)])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func chatLinksOpenOnlyAfterConfirmation(confirm: Bool) async throws {
+        let url = try #require(URL(string: "https://hidden.example/path"))
+        let text = ChatMessageText.attributed("[https://shown.example](\(url.absoluteString))")
+        var opened: [URL] = []
+        let state = LinkState()
+        // Selectable Text's accessibility node cannot activate its link in
+        // a hosted test. Read and drive the exact same modifiers and shared
+        // alert as a message with two prose segments around a code block.
+        let controller = UIHostingController(rootView:
+            LinkHarness(state: state, text: text, url: url, open: { opened.append($0) }))
+        let window = try await makeTestWindow(
+            frame: CGRect(x: 0, y: 0, width: 402, height: 874), rootViewController: controller)
+        defer {
+            controller.dismiss(animated: false)
+            window.isHidden = true
+        }
+        try await waitUntil {
+            Self.element(label: "Follow reply link", in: window) != nil
+        }
+        let link = try #require(Self.element(label: "Follow reply link", in: window))
+        try Self.activate(link)
+        try await waitUntil {
+            Self.element(label: "Cancel", in: window) != nil
+        }
+        #expect(opened.isEmpty)
+        #expect(state.pending?.target == .web(url))
+        let alert = try #require(controller.presentedViewController as? UIAlertController)
+        #expect(alert.presentedViewController == nil)
+        let choice = try #require(Self.element(label: confirm ? "Open" : "Cancel", in: window))
+        try Self.activate(choice)
+        try await waitUntil { controller.presentedViewController == nil && state.pending == nil }
+        #expect(opened == (confirm ? [url] : []))
+
+        // Drive the installed action again, not an accessibility node the
+        // alert's dismissal may have retired. Either choice allows a new ask.
+        let action = try #require(state.action)
+        action(url)
+        #expect(state.pending?.target == .web(url))
+        #expect(opened == (confirm ? [url] : []))
+        state.pending = nil
+    }
+
+    @Observable
+    fileprivate final class LinkState {
+        var pending: PendingLinkConfirmation?
+        var action: OpenURLAction?
+    }
+
+    private struct LinkHarness: View {
+        @Bindable var state: LinkState
+        let text: AttributedString
+        let url: URL
+        let open: (URL) -> Void
+
+        var body: some View {
+            VStack {
+                LinkButton(url: url, captureAction: { state.action = $0 })
+                    .modifier(ChatMessageLinkModifier(text: text, pendingLink: $state.pending))
+                Text("A fenced code block")
+                LinkButton(url: url, captureAction: { _ in })
+                    .modifier(ChatMessageLinkModifier(text: text, pendingLink: $state.pending))
+            }
+            .linkConfirmationAlert($state.pending) { target in
+                if case .web(let url) = target { open(url) }
+            }
+            .environment(\.openURL, OpenURLAction { url in
+                open(url)
+                return .handled
+            })
+        }
+    }
+
+    private struct LinkButton: View {
+        let url: URL
+        let captureAction: (OpenURLAction) -> Void
+        @Environment(\.openURL) private var openURL
+
+        var body: some View {
+            Button("Follow reply link") { openURL(url) }
+                .onAppear { captureAction(openURL) }
+        }
+    }
+
+    private static func activate(_ element: NSObject) throws {
+        if let control = element as? UIControl {
+            control.sendActions(for: .touchUpInside)
+        } else {
+            let activated = element.accessibilityActivate()
+            try #require(activated, "the link or alert button should activate")
+        }
+    }
+
+    private static func element(label: String, in root: NSObject) -> NSObject? {
+        var stack = [root]
+        var visited: Set<ObjectIdentifier> = []
+        while let object = stack.popLast(), visited.count < 40_000 {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { continue }
+            if object.accessibilityLabel == label { return object }
+            if let view = object as? UIView { stack.append(contentsOf: view.subviews) }
+            if let elements = object.accessibilityElements {
+                stack.append(contentsOf: elements.compactMap { $0 as? NSObject })
+            } else {
+                let count = object.accessibilityElementCount()
+                if count != NSNotFound, count > 0 {
+                    for index in 0..<count {
+                        if let element = object.accessibilityElement(at: index) as? NSObject {
+                            stack.append(element)
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+}
 
 @Suite("Chat message text: tildes")
 struct ChatMessageTextTildeTests {

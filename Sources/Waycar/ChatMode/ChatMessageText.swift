@@ -12,15 +12,20 @@ struct ChatMessageText: View {
     /// bubbles, the greeting).
     var loadMedia: ChatMediaLoader? = nil
 
+    @Environment(\.openURL) private var openURL
+    @State private var pendingLink: PendingLinkConfirmation?
+
     var body: some View {
         let segments = Self.segments(of: text, rendersMedia: loadMedia != nil)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .prose(let prose):
-                    Text(Self.attributed(prose))
+                    let attributed = Self.attributed(prose)
+                    Text(attributed)
                         .foregroundStyle(foreground)
                         .fixedSize(horizontal: false, vertical: true)
+                        .modifier(ChatMessageLinkModifier(text: attributed, pendingLink: $pendingLink))
                 case .code(let code):
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(code)
@@ -43,6 +48,9 @@ struct ChatMessageText: View {
             }
         }
         .textSelection(.enabled)
+        .linkConfirmationAlert($pendingLink) { target in
+            if case .web(let url) = target { openURL(url) }
+        }
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = text
@@ -96,6 +104,34 @@ struct ChatMessageText: View {
         }
         flush()
         return result
+    }
+
+    /// Markdown is untrusted, just like terminal output. Only web links
+    /// open, and only when their label is their full target and the target
+    /// does not disguise its host. An action receives no tapped range, so
+    /// any hidden label for that URL in this prose requires confirmation.
+    static func linkAction(
+        in text: AttributedString,
+        open: @escaping (URL) -> Void,
+        confirm: @escaping (TerminalLinkTarget) -> Void
+    ) -> OpenURLAction {
+        OpenURLAction { requested in
+            guard let url = TerminalLinkPolicy.url(for: requested.absoluteString) else { return .discarded }
+            // Group by link alone: bold or italic inside a label must not
+            // turn its fragments into separate destinations.
+            let labels = text.runs[\.link].compactMap { link, range in
+                link == requested ? String(text[range].characters) : nil
+            }
+            guard !labels.isEmpty else { return .discarded }
+            if labels.contains(where: { $0 != url.absoluteString })
+                || TerminalLinkTarget.disguisesItsHost(url.absoluteString)
+            {
+                confirm(.web(url))
+            } else {
+                open(url)
+            }
+            return .handled
+        }
     }
 
     nonisolated static func attributed(_ prose: String) -> AttributedString {
@@ -583,5 +619,23 @@ enum ChatMediaReferences {
             }
             return group
         }
+    }
+}
+
+/// Keeps the real opener outside the Markdown's policy override, so a
+/// confirmed link opens once rather than asking again.
+/// Repeated URLs with mixed labels in one segment always ask: a tap gives no range.
+struct ChatMessageLinkModifier: ViewModifier {
+    let text: AttributedString
+    @Binding var pendingLink: PendingLinkConfirmation?
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openURL, ChatMessageText.linkAction(in: text, open: { openURL($0) }) { target in
+                pendingLink = PendingLinkConfirmation(
+                    target: target,
+                    destination: target.confirmationDetail(workingDirectory: nil, homeDirectory: nil))
+            })
     }
 }
