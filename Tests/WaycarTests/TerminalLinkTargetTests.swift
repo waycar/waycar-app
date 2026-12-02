@@ -6,6 +6,14 @@ import Testing
 /// What a link Ghostty found in remote output may become. The raw strings are
 /// shaped like Ghostty's matches and OSC 8 targets.
 struct TerminalLinkTargetTests {
+    @Test func scpFileNamesThePathOnItsMachine() throws {
+        guard case .file(let file)? = TerminalLinkTarget("mja311@vps-agents:/home/mja311/x.md") else {
+            Issue.record("Expected a file reference")
+            return
+        }
+        #expect(file.path == "/home/mja311/x.md")
+    }
+
     @Test func webLinksPassOnlyThroughTheHTTPPolicy() throws {
         #expect(
             TerminalLinkTarget("https://example.com/a?b=1#c")
