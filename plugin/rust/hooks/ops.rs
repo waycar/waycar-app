@@ -255,15 +255,15 @@ fn read_allowlist(path: &Path) -> Result<Obj, String> {
 }
 
 /// Hermes: our block in config.yaml and its (event, command) pairs in
-/// shell-hooks-allowlist.json, Hermes's first-use consent record. A
-/// config.yaml with a top-level `hooks:` of its own is left alone: merging
-/// into another YAML mapping needs a YAML editor this module does not have.
+/// shell-hooks-allowlist.json, Hermes's first-use consent record. Markerless
+/// hooks can be repaired only when every handler is recognizably ours.
 fn hermes_op(ctx: &Ctx, mode: Mode) -> Op {
     let dir = hermes_dir(ctx);
     let config_path = under(&dir, &["config.yaml"]);
     let allowlist_path = under(&dir, &["shell-hooks-allowlist.json"]);
     let text = read_text(&config_path)?;
     let (block, rest) = split_hermes_config(text.as_deref());
+    let unmarked = unmarked_hermes_hooks(&rest);
     let allowlist = read_allowlist(&allowlist_path)?;
     let approvals = approvals_of(&allowlist);
     let wanted: Vec<(&str, String)> = HERMES_ENTRIES
@@ -288,7 +288,7 @@ fn hermes_op(ctx: &Ctx, mode: Mode) -> Op {
             && wanted
                 .iter()
                 .all(|(event, command)| approved(event, command));
-        row.outdated = block.is_some() && !row.installed;
+        row.outdated = (block.is_some() || matches!(unmarked, Ok(Some(_)))) && !row.installed;
         return Ok(row);
     }
     let theirs: Vec<Json> = approvals
@@ -297,8 +297,12 @@ fn hermes_op(ctx: &Ctx, mode: Mode) -> Op {
         .cloned()
         .collect();
     if mode == Mode::Uninstall {
-        if block.is_some() {
-            write_preserving_mode(&config_path, &rest, 0o644)?;
+        if block.is_some() || matches!(unmarked, Ok(Some(_))) {
+            let mut next = rest.clone();
+            if let Ok(Some(range)) = &unmarked {
+                next.replace_range(range.clone(), "");
+            }
+            write_preserving_mode(&config_path, &next, 0o644)?;
             row.changed.push(shown(&config_path));
         }
         if theirs.len() != approvals.len() {
@@ -309,13 +313,21 @@ fn hermes_op(ctx: &Ctx, mode: Mode) -> Op {
         }
         return Ok(row);
     }
-    if has_top_level_hooks(&rest) {
-        return Err(format!(
-            "{} has its own top-level hooks: section; add Waycar's hooks to it by hand or remove it",
+    let unmarked = unmarked.map_err(|entries| {
+        format!(
+            "{} has its own top-level hooks: section with entries Waycar cannot replace: {entries}; left unchanged",
             config_path.display()
-        ));
-    }
-    if block.as_deref() != Some(desired_block.as_str()) {
+        )
+    })?;
+    if let Some(range) = unmarked {
+        let mut next = rest.clone();
+        // The marked-block splitter removes the separator we add, not a blank
+        // line that was already in the user's config before the rewrite.
+        let gap = if range.start == 0 { "" } else { "\n" };
+        next.replace_range(range, &format!("{gap}{desired_block}"));
+        write_preserving_mode(&config_path, &next, 0o644)?;
+        row.changed.push(shown(&config_path));
+    } else if block.as_deref() != Some(desired_block.as_str()) {
         let base = if rest.is_empty() || rest.ends_with('\n') {
             rest.clone()
         } else {

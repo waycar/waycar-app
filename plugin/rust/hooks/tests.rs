@@ -1524,6 +1524,151 @@ fn hermes_appends_a_marked_block_approves_exactly_its_commands_uninstall_restore
     ));
 }
 
+// Core regression: YAML rewrites remove comments and may use indentless lists
+// and single-quoted scalars (with doubled quotes), as PyYAML does.
+#[test]
+fn hermes_repairs_unmarked_hooks_without_duplicates_and_keeps_foreign_keys() {
+    let old = hermes_block(Path::new("/old/plugin"));
+    let block_style = old
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    // A rewrite may already contain duplicate stale handlers.
+    let first = concat!(
+        "    - command: \"'/old/plugin/bin/waycar' hook-session hermes pre_llm_call\"\n",
+        "      timeout: 10\n"
+    );
+    let block_style = block_style.replacen(first, &format!("{first}{first}"), 1);
+    let reindented = block_style
+        .lines()
+        .map(|line| {
+            if let Some(command) = line.strip_prefix("    - command: ") {
+                let command = parse(command).unwrap();
+                format!(
+                    "  - command: '{}'",
+                    command.as_str().unwrap().replace('\'', "''")
+                )
+            } else if let Some(timeout) = line.strip_prefix("      timeout: ") {
+                format!("    timeout: {timeout}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    for rewritten in [block_style, reindented] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let tail = "# keep this comment\nother: {enabled: true}\n";
+        let prefix = format!("{HERMES_CONFIG}\n");
+        write_text(&config, &format!("{prefix}{rewritten}{tail}"), 0o600);
+        let row = host.install(&["hermes"]).agents.remove(0);
+        assert!(row.installed, "{row:?}");
+        assert_eq!(
+            read(&config),
+            format!("{prefix}\n{}{tail}", hermes_block(Path::new(PLUGIN_ROOT)))
+        );
+        assert_eq!(mode_of(&config), 0o600);
+        assert!(host.row("hermes").installed);
+        assert!(host.install(&["hermes"]).agents[0].changed.is_empty());
+        host.uninstall();
+        assert_eq!(read(&config), format!("{prefix}{tail}"));
+        assert!(
+            host.uninstall()
+                .agents
+                .iter()
+                .all(|row| row.changed.is_empty())
+        );
+    }
+}
+
+// Core regression: exact PyYAML 6.0.3 yaml.dump output (default width 80)
+// for the five native hooks under /home/example/.config/herdr/plugins/waycar.
+#[test]
+fn hermes_repairs_default_pyyaml_folded_commands_from_a_long_root() {
+    let pyyaml = r#"hooks:
+  on_human_input_request:
+  - command: '''/home/example/.config/herdr/plugins/waycar/bin/waycar-hook'' hermes
+      blocked'
+    timeout: 10
+  on_human_input_resolved:
+  - command: '''/home/example/.config/herdr/plugins/waycar/bin/waycar-hook'' hermes
+      working-if-blocked'
+    timeout: 10
+  on_session_end:
+  - command: '''/home/example/.config/herdr/plugins/waycar/bin/waycar'' hook-session
+      hermes on_session_end'
+    timeout: 10
+  on_session_finalize:
+  - command: '''/home/example/.config/herdr/plugins/waycar/bin/waycar-hook'' hermes
+      release'
+    timeout: 10
+  pre_llm_call:
+  - command: '''/home/example/.config/herdr/plugins/waycar/bin/waycar'' hook-session
+      hermes pre_llm_call'
+    timeout: 10
+"#;
+    let plain = concat!(
+        "hooks:\n  pre_llm_call:\n",
+        "  - command: /home/example/.config/herdr/plugins/waycar/bin/waycar hook-session\n",
+        "      hermes pre_llm_call\n    timeout: 10\n"
+    );
+    let double = concat!(
+        "hooks:\n  pre_llm_call:\n",
+        "  - command: \"'/home/example/.config/herdr/plugins/waycar/bin/waycar' hook-session\n",
+        "      hermes pre_llm_call\"\n    timeout: 10\n"
+    );
+    for rewritten in [pyyaml, plain, double] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let tail = "# keep this comment\nother: {enabled: true}\n";
+        write_text(&config, &format!("{HERMES_CONFIG}{rewritten}{tail}"), 0o600);
+        assert!(host.row("hermes").outdated);
+        let row = host.install(&["hermes"]).agents.remove(0);
+        assert!(row.installed, "{row:?}");
+        assert_eq!(
+            read(&config),
+            format!(
+                "{HERMES_CONFIG}\n{}{tail}",
+                hermes_block(Path::new(PLUGIN_ROOT))
+            )
+        );
+        assert!(host.install(&["hermes"]).agents[0].changed.is_empty());
+        host.uninstall();
+        assert_eq!(read(&config), format!("{HERMES_CONFIG}{tail}"));
+    }
+}
+
+#[test]
+fn hermes_mixed_or_unclassifiable_hooks_are_refused_without_changing_either_file() {
+    for foreign in ["    - command: foreign-hook\n", "    - unexpected: true\n"] {
+        let host = Host::new();
+        let config = host.path(".hermes/config.yaml");
+        let allowlist = host.path(".hermes/shell-hooks-allowlist.json");
+        let ours = "hooks:\n  pre_llm_call:\n    - command: \"'/old/bin/waycar' hook-session hermes pre_llm_call\"\n      timeout: 10\n";
+        let yaml = format!("{HERMES_CONFIG}{ours}{foreign}");
+        write_text(&config, &yaml, 0o644);
+        write_json_file(
+            &allowlist,
+            &j(json!({"approvals": [hermes_theirs()]})),
+            0o600,
+        );
+        let original_allowlist = read(&allowlist);
+        let row = host.install(&["hermes"]).agents.remove(0);
+        let error = row.error.unwrap();
+        assert!(error.contains("pre_llm_call"), "{error}");
+        assert!(error.contains(foreign.trim()), "{error}");
+        assert_eq!(read(&config), yaml);
+        assert_eq!(read(&allowlist), original_allowlist);
+        host.uninstall();
+        assert_eq!(read(&config), yaml);
+        assert_eq!(read(&allowlist), original_allowlist);
+    }
+}
+
 #[test]
 fn hermes_a_revoked_approval_makes_the_hooks_not_installed_until_the_next_install() {
     let host = Host::new();

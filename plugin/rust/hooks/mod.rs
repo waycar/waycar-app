@@ -24,9 +24,11 @@
 //!   touched.
 //! * Antigravity (`agy`): a `"waycar"` group in ~/.gemini/config/hooks.json,
 //!   beside herdr's `"herdr"` group.
-//! * Hermes: a marked `hooks:` block at the end of ~/.hermes/config.yaml plus
-//!   the matching entries in ~/.hermes/shell-hooks-allowlist.json (Hermes
-//!   otherwise stops every launch on a consent prompt for each hook).
+//! * Hermes: a marked `hooks:` block in ~/.hermes/config.yaml plus matching
+//!   entries in ~/.hermes/shell-hooks-allowlist.json (Hermes otherwise stops
+//!   every launch on a consent prompt for each hook). A YAML rewrite that
+//!   strips the markers can be repaired when every handler is ours; mixed
+//!   or unrecognized sections are left for manual repair.
 //! * Files we own outright, recognized by their `installed by waycar` marker
 //!   (or, for JSON, by holding only our commands): the omp/pi/opencode/kilo
 //!   extensions copied from `<plugin root>/hooks/<template>/`, cline's
