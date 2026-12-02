@@ -186,7 +186,7 @@ final class RenameStore {
     private static func message(for error: any Error, subject: Subject) -> String {
         // A move fails like the menu's own moves ("Could Not Move Agent").
         if case .newWorkspace = subject { return ConsoleStore.failureMessage(for: error) }
-        switch error {
+        return switch error {
         case TransportError.sshUnreachable:
             "The Host is not connected."
         case TransportError.timedOut:
