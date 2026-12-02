@@ -3,7 +3,7 @@
 # Open, and with --merge finish, the pull request for work the lander landed:
 #
 #   scripts/open-landing-pr.sh --id <id> --title <title> --body-file <file> [--merge]
-#       [--dry-run] [--deadline 3h] [--poll 30] [--repo OWNER/NAME] [--remote NAME]
+#       [--dry-run] [--deadline 3h] [--poll 30] [--settle 60] [--repo OWNER/NAME] [--remote NAME]
 #
 # @ultimate runs it in the host checkout after a landing (Ultimate lane in
 # docs/agents/engineering-workflow.md). Everything local `main` has that
@@ -15,16 +15,19 @@
 # 2. It pushes local `main` to `land/<id>`, a plain push through the pre-push
 #    hook's leak guard, and opens the pull request against `main`, or updates
 #    the open one for this id.
-# 3. With --merge it waits until every check of that head has passed and the
-#    Waycar review of that head qualified it as a landing PR with no P0 or P1
-#    finding. Then it merges with a merge commit pinned to that head, deletes
-#    the branch and fast-forwards local `main`.
+# 3. With --merge it waits until every check of that head has passed, and
+#    stayed passed for --settle seconds, and the Waycar review of that head
+#    qualified it as a landing PR with no P0 or P1 finding. Then it merges
+#    with a merge commit pinned to that head, deletes the branch and
+#    fast-forwards local `main`.
 #
 # Run it again with the same --id to resume, or to update the PR after a fix
 # landed. It stops loudly and leaves the PR open when the head moves, a check
-# fails, the review finds a P0 or P1, the PR changes .github/ (merge those by
-# hand, then run it again to clean up), another landing PR is open, or local
-# `main` has diverged. It never force-pushes and never skips the hook.
+# fails, the review finds a P0 or P1 or could not review it, the PR changes
+# .github/ (merge those by hand, then run it again to clean up), its base is
+# no longer `main`, another landing PR is open, or local `main` no longer
+# holds the head. It never force-pushes and never skips the hook. --dry-run
+# fetches, but pushes, opens and merges nothing.
 #
 # Exit status: 0 done; 1 stopped (the message says why); 2 usage; 3 the
 # deadline passed while checks or the review were still pending.
@@ -41,6 +44,7 @@ merge=0
 dry_run=0
 deadline=3h
 poll=30
+settle=60
 review_bot='waycar-review[bot]'
 ops=${WAYCAR_OPS:-$HOME/src/waycar-ops}
 
@@ -73,6 +77,7 @@ while [ $# -gt 0 ]; do
         --dry-run) dry_run=1; shift ;;
         --deadline) deadline=${2:?}; shift 2 ;;
         --poll) poll=${2:?}; shift 2 ;;
+        --settle) settle=${2:?}; shift 2 ;;
         --repo) repo=${2:?}; shift 2 ;;
         --remote) remote=${2:?}; shift 2 ;;
         -h|--help) usage ;;
@@ -83,7 +88,7 @@ done
 [ -n "$title" ] && [ "${#title}" -le 200 ] && [[ $title != *$'\n'* ]] || { echo "open-landing-pr: --title must be one line of at most 200 characters" >&2; usage; }
 [ -s "$body_file" ] || { echo "open-landing-pr: --body-file must name a non-empty file" >&2; usage; }
 deadline=$(seconds "$deadline")
-[[ $deadline =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ ]] || usage
+[[ $deadline =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ && $settle =~ ^[0-9]+$ ]] || usage
 
 branch=land/$id
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/open-landing-pr.XXXXXX")
@@ -196,7 +201,8 @@ PY
 # first, with the image links still local, before anything is pushed.
 mkdir "$tmp/scan"
 printf '%s\n' "$title" >"$tmp/scan/title.txt"
-for link in "${links[@]+"${links[@]}"}"; do printf '%s\timage\n' "$link"; done >"$tmp/placeholders"
+# An image link is scanned as its file name, which its URL will show.
+for link in "${links[@]+"${links[@]}"}"; do printf '%s\t%s\n' "$link" "${link##*/}"; done >"$tmp/placeholders"
 rewrite_links "$tmp/placeholders" "$tmp/scan/body.md"
 python3 "$here/secret-scan/scan.py" --no-external "$tmp/scan" >&2 || die "the title or body failed the secret scan (above); fix the text"
 if [ -f "$ops/scripts/oss/scan.py" ]; then
@@ -266,13 +272,15 @@ if [ "$merge" = 0 ]; then
 fi
 
 # Waits for every check run, commit status and workflow run of the head, and
-# for the Waycar review of that head.
+# for the Waycar review of that head; then for all of it to stay green for
+# --settle seconds, so a workflow run GitHub registers late is not missed.
 started=$(date +%s)
 last=
+green_since=
 while :; do
-    found=$(gh pr view "$pr" --repo "$repo" --json state,headRefOid,isDraft,mergeable \
-        --jq '[.state, .headRefOid, .isDraft, .mergeable] | @tsv') || die "could not read PR #$pr"
-    IFS=$'\t' read -r state shown draft mergeable <<<"$found"
+    found=$(gh pr view "$pr" --repo "$repo" --json state,headRefOid,isDraft,mergeable,baseRefName \
+        --jq '[.state, .headRefOid, .isDraft, .mergeable, .baseRefName] | @tsv') || die "could not read PR #$pr"
+    IFS=$'\t' read -r state shown draft mergeable base_ref <<<"$found"
     case $state in
         MERGED) finish; exit 0 ;;
         CLOSED) die "PR #$pr was closed" ;;
@@ -280,15 +288,19 @@ while :; do
     [ "$shown" = "$head" ] || die "PR #$pr's head moved to ${shown:0:7} (pushed ${head:0:7}); nothing merged. Find out who pushed, then run this again"
     [ "$draft" = false ] || die "PR #$pr is a draft"
     [ "$mergeable" != CONFLICTING ] || die "PR #$pr conflicts with main"
+    [ "$base_ref" = main ] || die "PR #$pr now targets $base_ref, not main; nothing merged"
 
     pending=()
     failed=()
     secret_scan=0
     checks=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
         --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv') || die "could not read the checks"
-    statuses=$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | [.context, "status", .state] | @tsv') || die "could not read the statuses"
+    statuses=$(gh api --paginate "repos/$repo/commits/$head/status?per_page=100" \
+        --jq '.statuses[] | [.context, "status", .state] | @tsv') || die "could not read the statuses"
+    # This branch's PR runs, including ones queued before they have a job.
     runs=$(gh api --paginate "repos/$repo/actions/runs?head_sha=$head&per_page=100" \
-        --jq '.workflow_runs[] | select(.event == "pull_request") | [.name, .status, (.conclusion // "")] | @tsv') || die "could not read the workflow runs"
+        --jq ".workflow_runs[] | select(.event == \"pull_request\" and .head_branch == \"$branch\") | [.name, .status, (.conclusion // \"\")] | @tsv") ||
+        die "could not read the workflow runs"
     while IFS=$'\t' read -r name status conclusion; do
         [ -n "$name" ] || continue
         if [ "$status" = status ]; then
@@ -315,17 +327,28 @@ while :; do
     review=$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" --jq ".[]
         | select(.user.login == \"$review_bot\" and .user.type == \"Bot\") | . as \$c
         | (.body | capture(\"<!-- waycar-review-state:(?<verdict>[a-z-]+) pr=$pr sha=(?<sha>[0-9a-f]{40}) v=2 p0=(?<p0>[0-9]+) p1=(?<p1>[0-9]+) route=(?<route>[a-z]+) -->\")) as \$m
-        | [\$m.sha, \$m.p0, \$m.p1, \$m.route, \$c.html_url] | @tsv" | tail -1) || die "could not read the review comments"
-    IFS=$'\t' read -r reviewed p0 p1 route review_url <<<"$review"
+        | [\$m.sha, \$m.verdict, \$m.p0, \$m.p1, \$m.route, \$c.html_url] | @tsv" | tail -1) || die "could not read the review comments"
+    IFS=$'\t' read -r reviewed verdict p0 p1 route review_url <<<"$review"
     if [ "$reviewed" != "$head" ]; then
         pending+=("the Waycar review")
+    elif [ "$verdict" = blocked ]; then
+        die "the Waycar review blocked PR #$pr, or could not review it (too large): read it, then merge by hand or fix it on a new landing. $review_url"
     elif [ "$route" != landing ]; then
         die "the Waycar review did not count PR #$pr as a landing PR ($route): look at why (author, head branch, commit identity) before merging by hand. $review_url"
     elif [ "$((p0 + p1))" -gt 0 ]; then
         die "the Waycar review found $p0 P0 and $p1 P1 on ${head:0:7}: fix them on a new landing, then run this again. $review_url"
     fi
 
-    [ "${#pending[@]}" -gt 0 ] || break
+    if [ "${#pending[@]}" = 0 ]; then
+        if [ -z "$green_since" ]; then
+            green_since=$(date +%s)
+            [ "$settle" = 0 ] || say "all green; checking again in ${settle}s"
+        fi
+        [ "$(($(date +%s) - green_since))" -lt "$settle" ] || break
+        sleep "$poll"
+        continue
+    fi
+    green_since=
     if [ "$(($(date +%s) - started))" -ge "$deadline" ]; then
         say "deadline passed; still waiting for: $(printf '%s, ' "${pending[@]}" | sed 's/, $//'). Run this again to keep waiting"
         exit 3
@@ -341,5 +364,7 @@ changed=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[]
 if grep -q '^\.github/' <<<"$changed"; then
     die "PR #$pr passed every check and the review, but it changes .github/: read the workflow change, merge it by hand (gh pr merge $pr --repo $repo --merge --match-head-commit $head), then run this again with --id $id to clean up"
 fi
+git merge-base --is-ancestor "$head" refs/heads/main ||
+    die "local main no longer holds ${head:0:7}: find out why before merging PR #$pr (it stays open)"
 gh pr merge "$pr" --repo "$repo" --merge --match-head-commit "$head" || die "GitHub refused the merge (above); PR #$pr stays open"
 finish

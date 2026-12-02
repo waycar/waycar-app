@@ -12,16 +12,20 @@
 #
 # PNG only, at most 5 MB each. Text chunks (tEXt, zTXt, iTXt, eXIf, tIME and
 # any other non-image chunk) are stripped first, so the file holds pixels
-# only. The push is a plain fast-forward through the pre-push hook, whose
+# only. The folder and file names, which the URLs show, are scanned as text
+# first. The push is a plain fast-forward through the pre-push hook, whose
 # leak guard checks file names and the bytes it can read; it cannot read text
 # drawn into the pixels. Screenshots therefore come from the simulator's demo
 # data only, never a real Host, address, name or token: look at every image
-# before you upload it.
+# before you upload it. --dry-run writes its objects to a scratch store and
+# pushes nothing.
 
 set -euo pipefail
 
+here=$(cd "$(dirname "$0")" && pwd)
 repo=waycar/waycar-app
 remote=origin
+ops=${WAYCAR_OPS:-$HOME/src/waycar-ops}
 dry_run=0
 branch=pr-assets
 max_bytes=$((5 * 1024 * 1024))
@@ -91,11 +95,26 @@ for file in "$@"; do
     names+=("$name")
 done
 
-# Build the commit with a private index: nothing is checked out.
+# The names go public in the URLs: the same scans as a PR body.
+mkdir "$tmp/names"
+printf '%s\n' "${names[@]/#/$folder/}" >"$tmp/names/names.txt"
+python3 "$here/secret-scan/scan.py" --no-external "$tmp/names" >&2 || die "the folder or an image name failed the secret scan (above)"
+if [ -f "$ops/scripts/oss/scan.py" ]; then
+    python3 "$ops/scripts/oss/scan.py" "$tmp/names" >&2 || die "the folder or an image name failed the ops scan (above)"
+fi
+
+# Build the commit with a private index: nothing is checked out. A dry run
+# keeps its new objects in a scratch store.
+if [ "$dry_run" = 1 ]; then
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$(cd "$(git rev-parse --git-common-dir)/objects" && pwd)
+    export GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_DIRECTORY="$tmp/objects"
+    mkdir -p "$tmp/objects"
+fi
 parent=
-if git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
-    git fetch --quiet "$remote" "refs/heads/$branch"
-    parent=$(git rev-parse FETCH_HEAD)
+at=$(git ls-remote "$remote" "refs/heads/$branch" | awk -v ref="refs/heads/$branch" '$2 == ref { print $1 }')
+if [ -n "$at" ]; then
+    git cat-file -e "$at^{commit}" 2>/dev/null || git fetch --quiet --no-write-fetch-head "$remote" "refs/heads/$branch"
+    parent=$at
 fi
 export GIT_INDEX_FILE="$tmp/index"
 if [ -n "$parent" ]; then

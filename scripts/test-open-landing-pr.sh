@@ -81,7 +81,7 @@ elif cmd == ["pr", "create"]:
     if not tip(head):
         sys.exit(f"no branch {head}")
     number = len(prs) + 1
-    prs.append({"number": number, "state": "OPEN", "headRefName": head, "headRefOid": tip(head), "isDraft": False,
+    prs.append({"number": number, "state": "OPEN", "headRefName": head, "headRefOid": tip(head), "baseRefName": "main", "isDraft": False,
                 "mergeable": "MERGEABLE", "mergeCommit": None, "title": opt("--title"),
                 "body": open(opt("--body-file")).read(), "url": f"https://github.com/{opt('--repo')}/pull/{number}"})
     save("prs.json", prs)
@@ -115,13 +115,20 @@ elif cmd[0] == "api":
             pr = next(p for p in prs if p["state"] == "OPEN")
             moved = git("commit-tree", f"{pr['headRefOid']}^{{tree}}", "-p", pr["headRefOid"], "-m", "pushed by someone")
             git("update-ref", f"refs/heads/{pr['headRefName']}", moved)
+        if flag("reset_main"):  # someone resets local main while it waits
+            git("reset", "-q", "--hard", "HEAD~1", cwd=WORK)
+        late = load("late_check", 0)
+        if late > 0:  # a check GitHub registers after the rest went green
+            save("late_check", late - 1)
+            if late == 1:
+                save("checks.json", load("checks.json", []) + [{"name": "Late check", "status": "completed", "conclusion": "failure"}])
         polls = load("pending_polls", 0)
         if polls > 0:
             save("pending_polls", polls - 1)
             emit({"check_runs": [{"name": "Build & test (iOS Simulator)", "status": "in_progress", "conclusion": None}]})
         else:
             emit({"check_runs": load("checks.json", [])})
-    elif re.match(r"repos/[^/]+/[^/]+/commits/[0-9a-f]+/status$", path):
+    elif re.match(r"repos/[^/]+/[^/]+/commits/[0-9a-f]+/status(\?|$)", path):
         emit({"statuses": load("statuses.json", [])})
     elif re.match(r"repos/[^/]+/[^/]+/actions/runs", path):
         emit({"workflow_runs": load("runs.json", [])})
@@ -165,7 +172,7 @@ git push -q origin main
 pass=0
 fail=0
 ok() { echo "ok: $1"; pass=$((pass + 1)); }
-bad() { echo "FAIL: $1" >&2; fail=$((fail + 1)); }
+bad() { echo "FAIL: $1 (the script's last words: $(tail -1 "$T/err" 2>/dev/null))" >&2; fail=$((fail + 1)); }
 check() { local name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 
 body=$T/pr.md
@@ -174,7 +181,7 @@ land() { git commit -q --allow-empty -m "${1:-a landing}"; git rev-parse HEAD; }
 # Runs the script; its status lands in $status, its stderr in $T/err.
 run() {
     status=0
-    "$scripts/open-landing-pr.sh" --title "fix: a change" --body-file "$body" --poll 0 "$@" >"$T/out" 2>"$T/err" || status=$?
+    "$scripts/open-landing-pr.sh" --title "fix: a change" --body-file "$body" --poll 0 --settle 0 "$@" >"$T/out" 2>"$T/err" || status=$?
 }
 origin_tip() { git -C "$ORIGIN" rev-parse --verify -q "refs/heads/$1" || true; }
 pr_field() { jq -r ".[] | select(.number == $1) | .$2" "$FAKE/prs.json"; }
@@ -243,9 +250,10 @@ open(sys.argv[1], "wb").write(png)
 PY
 printf '## Why\n\nA reason.\n\n## Screenshots\n\n![Console](shot.png)\n' >"$T/shot.md"
 review ready 0 0 landing
-"$scripts/open-landing-pr.sh" --id 102 --title "feat: a screen" --body-file "$T/shot.md" --merge --poll 0 >"$T/out" 2>"$T/err" && status=0 || status=$?
+"$scripts/open-landing-pr.sh" --id 102 --title "feat: a screen" --body-file "$T/shot.md" --merge --poll 0 --settle 1 >"$T/out" 2>"$T/err" && status=0 || status=$?
 assets=$(origin_tip pr-assets)
 check "screenshot run exits 0" [ "$status" = 0 ]
+check "it checked green again before merging" grep -q "all green; checking again in 1s" "$T/err"
 check "the image is on pr-assets under the id" git -C "$ORIGIN" cat-file -e "$assets:102/shot.png"
 check "pr-assets explains itself" git -C "$ORIGIN" cat-file -e "$assets:README.md"
 check "the image lost its text chunk" bash -c "! git -C '$ORIGIN' cat-file blob '$assets:102/shot.png' | grep -aq metadata-must-go"
@@ -267,6 +275,32 @@ check "it names the failed check" grep -q "checks failed on ${c3:0:7}: Build & t
 check "a red check merges nothing" [ "$(merges)" = "$before" ]
 check "the PR stays open" [ "$(pr_field 3 state)" = OPEN ]
 
+echo '[{"context":"ci/external","state":"failure"}]' >"$FAKE/statuses.json"
+green
+run --id 103 --merge
+check "a failed commit status stops it" grep -q "ci/external: failure" "$T/err"
+rm "$FAKE/statuses.json"
+echo '[{"name":"Old","event":"pull_request","head_branch":"land/999","status":"completed","conclusion":"failure"},{"name":"CI","event":"pull_request","head_branch":"land/103","status":"queued","conclusion":null}]' >"$FAKE/runs.json"
+review ready 0 0 landing
+run --id 103 --merge --deadline 0
+check "a queued run on this branch keeps it waiting" grep -q "still waiting for: CI\. Run" "$T/err"
+check "another branch's runs do not count" bash -c "! grep -q Old '$T/err'"
+green
+review blocked 0 0 landing
+run --id 103 --merge
+check "a blocked or too-large review stops it" grep -q "blocked PR #3, or could not review it" "$T/err"
+jq '(.[] | select(.number == 3) | .baseRefName) = "release"' "$FAKE/prs.json" >"$FAKE/p" && mv "$FAKE/p" "$FAKE/prs.json"
+review ready 0 0 landing
+run --id 103 --merge
+check "a PR retargeted away from main stops it" grep -q "now targets release, not main" "$T/err"
+jq '(.[] | select(.number == 3) | .baseRefName) = "main"' "$FAKE/prs.json" >"$FAKE/p" && mv "$FAKE/p" "$FAKE/prs.json"
+touch "$FAKE/reset_main"
+run --id 103 --merge
+check "local main losing the head stops it before the merge" grep -q "local main no longer holds ${c3:0:7}" "$T/err"
+git reset -q --hard "$c3"
+echo 3 >"$FAKE/late_check"
+run --id 103 --merge --settle 1
+check "a check that turns up while it settles stops it" grep -q "Late check: failure" "$T/err"
 green
 review needs-changes 0 1 landing
 run --id 103 --merge
@@ -276,7 +310,7 @@ review needs-evidence 0 0 maintainer
 run --id 103 --merge
 check "a review that did not count it as a landing PR stops it" [ "$status" = 1 ]
 check "it says so" grep -q "did not count PR #3 as a landing PR (maintainer)" "$T/err"
-check "neither merged" [ "$(merges)" = "$before" ]
+check "none of them merged" [ "$(merges)" = "$before" ]
 
 review ready 0 0 landing
 touch "$FAKE/move_head"
@@ -297,6 +331,10 @@ check "the deadline exits 3" [ "$status" = 3 ]
 check "it says what it still waits for" grep -q "still waiting for: Build & test" "$T/err"
 check "a second landing PR waits for the open one" bash -c "'$scripts/open-landing-pr.sh' --id 105 --title t --body-file '$body' 2>&1 | grep -q 'another landing PR is open: #4 (land/104)'"
 echo 0 >"$FAKE/pending_polls"
+echo '[]' >"$FAKE/comments.json"
+run --id 104 --merge --deadline 0
+check "no review of the head yet keeps it waiting" grep -q "still waiting for: the Waycar review" "$T/err"
+review ready 0 0 landing
 echo '[{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"success"}]' >"$FAKE/checks.json"
 run --id 104 --merge --deadline 0
 check "green checks without a passed Secret scan still wait" grep -q "still waiting for: Secret scan" "$T/err"
@@ -371,6 +409,15 @@ check "pr-assets refuses a non-PNG" bash -c "! '$scripts/pr-assets.sh' issue-1 '
 cp "$T/shot.png" "$T/bad name.png"
 check "pr-assets refuses an odd file name" bash -c "! '$scripts/pr-assets.sh' issue-1 '$T/bad name.png' 2>/dev/null"
 check "pr-assets refuses a folder with a slash" bash -c "! '$scripts/pr-assets.sh' a/b '$T/shot.png' 2>/dev/null"
+cp "$T/shot.png" "$T/$(printf '10.%s.0.5.png' 1)"
+before=$(origin_tip pr-assets)
+check "pr-assets scans the names its URLs show" bash -c "'$scripts/pr-assets.sh' issue-1 '$T/$(printf '10.%s.0.5.png' 1)' 2>&1 | grep -q 'failed the secret scan'"
+check "a refused name pushes nothing" [ "$(origin_tip pr-assets)" = "$before" ]
+url=$("$scripts/pr-assets.sh" --dry-run issue-1 "$T/shot.png" 2>/dev/null | cut -f2)
+dry=$(echo "$url" | cut -d/ -f6)
+check "a dry run prints a URL" [ -n "$dry" ]
+check "a dry run leaves no objects behind" bash -c "! git cat-file -e '$dry' 2>/dev/null"
+check "a dry run pushes nothing" [ "$(origin_tip pr-assets)" = "$before" ]
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

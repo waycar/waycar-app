@@ -14,6 +14,11 @@
 - **Watch out:** a `grep -q` at the end of a `gh … | grep -q` pipeline under
   `pipefail` can stop gh early and turn a match into a failure; capture the
   output first.
+- **Broke:** the first cut trusted too little to be absent: a workflow run
+  GitHub registers late, a retargeted base, an oversized PR's review-less
+  marker and image file names all slipped past it. The reviewer caught
+  each; the merge now waits for the checks to stay green, rechecks the base
+  and verdict, and scans the names its URLs show.
 - **Watch out:** the leak guard's scanners read file names and readable
   bytes only. A screenshot's pixels pass any text a demo fixture did not
   replace, so a person looks at each image before it is uploaded.

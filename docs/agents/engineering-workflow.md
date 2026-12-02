@@ -123,7 +123,8 @@ child.
    one landing PR is open at a time: what lands meanwhile goes in the next.
    Rerun it with the same `--id` to resume, or after a fix landed. It stops,
    leaving the PR open, on a moved head, a red check, a P0 or P1 in the
-   review, or a diverged local `main`. The sweeper reviews landing PRs like
+   review (or a review that blocked it or could not run), a base other than
+   `main`, or a local `main` that no longer holds the head. The sweeper reviews landing PRs like
    any other and posts its advisory comment, but never puts them on the
    user's card: it sends `@ultimate` a one-way line. A PR that changes
    `.github/` is merged by hand after reading the workflow change (the
