@@ -3,7 +3,7 @@ title: Workspaces
 description: A Workspace groups the tabs on a Host, like a herdr workspace or a tmux session. Filter, move, and rename them from Waycar.
 category: console
 order: 80
-keywords: [workspace menu, move to workspace, rename workspace, tmux session, all workspaces, project, folder]
+keywords: [workspace menu, move to workspace, new workspace, rename workspace, tmux session, all workspaces, project, folder]
 related: [console, filter-search-pin, manage-agents, worktrees]
 ---
 
@@ -22,7 +22,17 @@ The Workspace menu only filters. Agents keep their status order. See [Filter, se
 
 ## Move an agent to another Workspace
 
-Touch and hold its card, tap **Move to Workspace…**, and pick a Workspace on the same Host. To move several at once, tap **Select**, check them, and tap **Move…** in the bottom bar. Every checked agent has to be on the same Host. If a move fails, Waycar shows **Could Not Move Agent** with the reason. See [Rename, close, and mark agents](/help/manage-agents).
+Touch and hold its card (or right-click it on iPad), tap **Move to Workspace…**, and pick a Workspace on the same Host. The list shows only the agent's own runtime: herdr Workspaces for a herdr agent, tmux sessions for a tmux agent.
+
+To move several at once, tap **Select**, check them, and tap **Move…** in the bottom bar. The checked agents have to be on the same Host and use the same runtime. If a move fails, Waycar shows **Could Not Move Agent** with the reason. See [Rename, close, and mark agents](/help/manage-agents).
+
+### Move an agent into a new Workspace
+
+1. Touch and hold its card and tap **Move to Workspace…** › **New Workspace…**.
+2. Type a name. Leave it empty to use the agent's folder name.
+3. Tap **Move**.
+
+The agent moves into the new Workspace, and no extra shell is left behind. This works for herdr and tmux agents. On tmux, the new Workspace is a tmux session.
 
 ## Rename a Workspace
 

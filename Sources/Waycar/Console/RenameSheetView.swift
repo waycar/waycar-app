@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// The rename sheet (#98), shared by the Agent and workspace rename actions:
-/// one text field with the validation and clear-semantics copy the
-/// RenameStore derives from the server's live-verified rules. The new name
-/// reaches the Console through the store's normal snapshot/delta machinery,
-/// so this sheet dismisses on success rather than mutating anything itself.
+/// The rename sheet (#98), shared by the Agent and workspace rename actions
+/// and Move to Workspace's New Workspace: one text field with the validation
+/// and clear-semantics copy the RenameStore derives from the server's
+/// live-verified rules. The new name reaches the Console through the store's
+/// normal snapshot/delta machinery, so this sheet dismisses on success rather
+/// than mutating anything itself.
 struct RenameSheetView: View {
     let title: String
     @State private var store: RenameStore
@@ -49,7 +50,7 @@ struct RenameSheetView: View {
                     if store.state == .renaming {
                         ProgressView()
                     } else {
-                        Button("Save") {
+                        Button(store.confirmTitle) {
                             Task { await store.submit() }
                         }
                         .disabled(!store.canSubmit)
@@ -69,6 +70,7 @@ struct RenameSheetView: View {
         case .agent: "e.g. reviewer"
         case .workspace: "Workspace label"
         case .tab: "Tab label"
+        case .newWorkspace(let folderName): folderName.isEmpty ? "Workspace name" : folderName
         }
     }
 }
