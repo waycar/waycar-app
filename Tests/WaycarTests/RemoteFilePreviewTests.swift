@@ -45,6 +45,13 @@ struct RemoteFilePreviewTests {
         }
     }
 
+    @Test func aDisabledOwnHostIsNeverRead() {
+        let own = candidate(enabled: false)
+        let other = candidate()
+        #expect(match("box", own: own.id, [own, other]) == .failure(.hostDisabled(name: "box")))
+        #expect(match("localhost", own: own.id, [own, other]) == .failure(.hostDisabled(name: "localhost")))
+    }
+
     @Test func hostMatchingRequiresTheExactUserWhenPrinted() {
         let host = candidate(username: "Me")
         #expect(match("box", user: "Me", [host]) == .success(host.id))

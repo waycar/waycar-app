@@ -142,10 +142,19 @@ struct TerminalLinkTargetTests {
             "ssh://host/x%0A.md", "me@host:/x%0A.md", "ssh://host/x%E2%80%AE.md", "me@host:~/x%E2%80%AE.md",
             "ssh://host:0/x.md", "ssh://host:65536/x.md", "ssh://host:abc/x.md", "ssh://[not-ipv6]/x.md",
             "ssh://me:secret@host/x.md", "ssh://host/%", "file://host/x%0A.md",
+            "file://host/x.md?q", "file://host/x.md#frag",
         ] {
             #expect(TerminalLinkTarget(text) == nil, "\(text)")
         }
         #expect(TerminalLinkTarget("file://%6Cocalhost/tmp/a.png") == .file(TerminalFileReference(path: "/tmp/a.png")))
+    }
+
+    /// A rooted local path holding `@…:/` is no scp argument: it stays a
+    /// path on the Agent's own Host.
+    @Test func aRootedLocalPathWithAnAtAndColonStaysLocal() {
+        for text in ["/tmp/me@x:/y.md", "./me@x:/y.md", "~/me@x:~/y.md"] {
+            #expect(TerminalLinkTarget(text) == .file(TerminalFileReference(path: text)), "\(text)")
+        }
     }
 
     @Test func printedRemoteFilesKeepTheirHostInFallbacksCopyAndConfirmation() throws {
@@ -156,7 +165,11 @@ struct TerminalLinkTargetTests {
         #expect(file.host == RemoteFileHost(user: "me", name: "box", port: nil))
         #expect(file.fallingBack(to: ["/other.md"]).host == file.host)
         let target = try #require(TerminalLinkTarget(printed))
-        #expect(target.copyableText == "me@box:~/docs/a.md")
+        // Copied as an `ssh:` URL that reads back as the same file.
+        #expect(target.copyableText == "ssh://me@box/~/docs/a.md")
+        let ported = try #require(TerminalLinkTarget("ssh://box:2222/tmp/a%20b:c.md"))
+        #expect(ported.copyableText == "ssh://box:2222/tmp/a%20b%3Ac.md")
+        #expect(TerminalLinkTarget(ported.copyableText) == ported)
         #expect(target.confirmationDetail(workingDirectory: "/wrong", homeDirectory: "/home/me") == "box: /home/me/docs/a.md")
         #expect(target.confirmationDetail(workingDirectory: "/wrong", homeDirectory: nil) == "box: ~/docs/a.md")
         #expect(TerminalFileReference.printed("./x.md:4") == TerminalFileReference(path: "./x.md:4"))

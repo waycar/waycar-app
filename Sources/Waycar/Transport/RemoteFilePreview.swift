@@ -93,6 +93,8 @@ enum RemoteFileHostMatch {
             return names(of: candidate).contains(name)
         }
         if let own = matching.first(where: { $0.id == ownHostID }) {
+            // A disabled Host is never read, even the Agent's own.
+            guard own.isEnabled else { return .failure(.hostDisabled(name: link.name)) }
             return connected(own, link: link)
         }
         var enabled = matching.filter(\.isEnabled)

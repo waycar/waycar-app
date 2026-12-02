@@ -91,8 +91,11 @@ enum TerminalLinkTarget: Equatable, Sendable {
             self = .file(file)
             return
         }
+        // A rooted local path may hold `@…:/` (`/tmp/me@x:/y.md`): only
+        // unrooted text can be an scp argument.
         let scpSeparators = [remoteText.range(of: ":/"), remoteText.range(of: ":~/")].compactMap { $0 }
-        if let separator = scpSeparators.min(by: { $0.lowerBound < $1.lowerBound }),
+        if !Self.isRootedLocalPath(remoteText),
+           let separator = scpSeparators.min(by: { $0.lowerBound < $1.lowerBound }),
            remoteText[..<separator.lowerBound].contains("@")
         {
             let authority = String(remoteText[..<separator.lowerBound])
@@ -125,7 +128,11 @@ enum TerminalLinkTarget: Equatable, Sendable {
                 } else {
                     // Validate the printed authority too: URL must not turn a
                     // look-alike or encoded remote name into another spelling.
-                    guard let separator = text.range(of: "://") else { return nil }
+                    // A query or fragment would be dropped from the path read,
+                    // so the file read would not be the text shown.
+                    guard !text.contains(where: { "?#".contains($0) }),
+                          let separator = text.range(of: "://")
+                    else { return nil }
                     let authority = String(text[separator.upperBound...].prefix { !"/?#".contains($0) })
                     guard Self.isRemoteName(authority), authority == name else { return nil }
                     host = RemoteFileHost(user: nil, name: name, port: nil)
@@ -184,6 +191,16 @@ enum TerminalLinkTarget: Equatable, Sendable {
             || (path.hasPrefix("~/") && path.count > 2)
         else { return nil }
         return TerminalFileReference(path: path, line: position.line, column: position.column, host: host)
+    }
+
+    /// What an `ssh:` URL's path keeps as is; a `:` is escaped too, so a
+    /// name ending in `:12` does not read back as a line number.
+    private static let sshPathCharacters = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: ":"))
+
+    /// Whether `text` starts as a path on this Host does (`/`, `./`, `../`,
+    /// `~/`, `$HOME/`), so it is no scp argument whatever follows.
+    private static func isRootedLocalPath(_ text: String) -> Bool {
+        ["/", "./", "../", "~/", "$HOME/"].contains { text.hasPrefix($0) }
     }
 
     private static func isRemoteName(_ text: String) -> Bool {
@@ -270,10 +287,13 @@ enum TerminalLinkTarget: Equatable, Sendable {
         switch self {
         case .web(let url): return url.absoluteString
         case .file(let file):
-            if let host = file.host {
-                return "\(host.user.map { $0 + "@" } ?? "")\(host.name):\(file.path)"
-            }
-            return file.path
+            guard let host = file.host else { return file.path }
+            // As an `ssh:` URL, which keeps the port and reads back as the
+            // same file.
+            let path = file.path.hasPrefix("~/") ? "/" + file.path : file.path
+            let encoded = path.addingPercentEncoding(withAllowedCharacters: Self.sshPathCharacters) ?? path
+            return "ssh://\(host.user.map { $0 + "@" } ?? "")\(host.name)"
+                + "\(host.port.map { ":\($0)" } ?? "")\(encoded)"
         }
     }
 
