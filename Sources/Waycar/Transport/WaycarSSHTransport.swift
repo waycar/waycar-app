@@ -393,7 +393,7 @@ actor WaycarSSHTransport: Transport {
     func checkAgentInputScreen(target: String) async throws {
         guard let kind = try await agentKind(of: target) else { return }
         let readiness = AgentScreen.readiness(kind: kind)
-        guard readiness.hasSignInScreen || readiness.hasTrustDialog else { return }
+        guard readiness.hasSignInScreen || AgentScreen.hasTrustDialog(kind: kind) else { return }
         let screen = try await readPane(PaneReadParams(paneID: target, source: .visible))
         try Self.refuseInputScreen(kind: kind, target: target, screen: screen.text)
     }
@@ -402,10 +402,11 @@ actor WaycarSSHTransport: Transport {
     /// screen, `AgentFolderTrustRequiredError` while it shows its
     /// folder-trust dialog.
     private static func refuseInputScreen(kind: String, target: String, screen: String) throws {
-        switch AgentInputGateMachine.screenRefusal(kind: kind, target: target, screen: screen) {
-        case .refuseSignIn(let error)?: throw error
-        case .refuseFolderTrust(let error)?: throw error
-        case .hold, .resolveKind, .readScreen, .admit, nil: return
+        if AgentScreen.signInRequired(kind: kind, screen: screen) {
+            throw AgentSignInRequiredError(kind: kind, target: target)
+        }
+        if AgentScreen.trustDialogShown(kind: kind, screen: screen) {
+            throw AgentFolderTrustRequiredError(kind: kind, target: target)
         }
     }
 

@@ -2636,6 +2636,9 @@ final class ConsoleStore {
             initialStatus: initialStatus,
             statusUpdates: agentStatusUpdates(for: id),
             outbox: composerOutbox(for: id),
+            isLaunchPending: { [weak self] in
+                self?.addressableAgent(id)?.agent.launchPending == true
+            },
             checkInputScreen: { [weak self] target in
                 guard let self else { throw TransportError.cancelled }
                 try await self.checkAgentInputScreen(target, on: hostID)

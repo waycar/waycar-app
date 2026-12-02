@@ -88,16 +88,19 @@ extension CoreTransport {
     /// The screen checks `promptAgent` runs first: a sign-in screen or a
     /// folder-trust dialog the prompt would answer is refused, nothing sent.
     private func refuseInputScreen(
-        address: String, kind: String, over client: CoreRPCClient
+        address: String, kind: String, over client: CoreRPCClient,
+        checkingBlockedInput: Bool = false
     ) async throws {
         let readiness = AgentScreen.readiness(kind: kind)
-        guard readiness.hasSignInScreen || readiness.hasTrustDialog else { return }
+        let checksTrust = checkingBlockedInput
+            ? AgentScreen.hasTrustDialog(kind: kind) : readiness.hasTrustDialog
+        guard readiness.hasSignInScreen || checksTrust else { return }
         let screen = try await visibleScreen(of: address, over: client)
         let paneID = CoreID.pane(address)
         if readiness.hasSignInScreen, AgentScreen.signInRequired(kind: kind, screen: screen) {
             throw AgentSignInRequiredError(kind: kind, target: paneID)
         }
-        if readiness.hasTrustDialog, AgentScreen.trustDialogShown(kind: kind, screen: screen) {
+        if checksTrust, AgentScreen.trustDialogShown(kind: kind, screen: screen) {
             throw AgentFolderTrustRequiredError(kind: kind, target: paneID)
         }
     }
@@ -108,7 +111,9 @@ extension CoreTransport {
         let address = try Self.address(ofPane: target)
         let client = try await connection()
         do {
-            try await refuseInputScreen(address: address, kind: kind(ofAddress: address), over: client)
+            try await refuseInputScreen(
+                address: address, kind: kind(ofAddress: address), over: client,
+                checkingBlockedInput: true)
         } catch {
             throw CoreErrors.map(error, subject: .agent)
         }

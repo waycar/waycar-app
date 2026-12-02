@@ -25,9 +25,9 @@ enum AgentScreen {
         /// where a prompt's text and Enter drive the login instead: every
         /// prompt to such an Agent reads its screen first, launch or not.
         var hasSignInScreen = false
-        /// The kind can open on a folder-trust dialog that the backend
-        /// reports as idle and ready (herdr 0.9.3) or that its Status Hooks
-        /// report as idle, where a prompt's text or Enter answers it: every
+        /// The kind can open on a folder-trust dialog, sometimes reported
+        /// as idle and ready (herdr 0.9.3) or idle by its Status Hooks,
+        /// where a prompt's text or Enter answers it: every
         /// prompt to such an Agent reads its screen first, launch or not.
         var hasTrustDialog = false
 
@@ -266,16 +266,25 @@ enum AgentScreen {
         }
     }
 
+    /// The explicit Blocked input check knows more dialogs than ordinary
+    /// prompts need to read: Claude's backend already reports its trust
+    /// dialog as Blocked, so its normal prompts need no extra screen read.
+    static func hasTrustDialog(kind: String) -> Bool {
+        !trustDialog(kind: kind).isEmpty
+    }
+
     /// Whether `screen` shows the folder-trust dialog of an Agent of `kind`
     /// that a backend may not report as blocked (herdr 0.9.3 reads grok's
     /// and gemini's as idle; qwen's hook reports idle under it on tmux;
     /// muse's comes before any hook, and herdr knows it only from a remote
-    /// manifest). Each dialog is known by the starts of rows it always
+    /// manifest). Claude's is also checked before a Blocked send could type
+    /// into Attach. Each dialog is known by the starts of rows it always
     /// shows, read the way ``signInRequired(kind:screen:)`` reads its
     /// screens: lowercased, within the bottom ``trustRegionRows`` non-empty
     /// rows, a box's `│` border and the option marker (`●`, `›`, `❯`, `>`)
     /// dropped. The texts are the dialogs captured live in the harness lab
-    /// on 2026-10-12 (grok.md §12, gemini.md, qwen.md, muse.md §10).
+    /// on 2026-10-12 (grok.md §12, gemini.md, qwen.md, muse.md §10, and
+    /// `TmuxScreenDetectorTests.claudeTrust2296`).
     static func trustDialogShown(kind: String, screen: String) -> Bool {
         let markers = trustDialog(kind: kind)
         guard !markers.isEmpty else { return false }
@@ -304,6 +313,10 @@ enum AgentScreen {
     /// The starts of the rows `kind`'s folder-trust dialog always shows.
     private static func trustDialog(kind: String) -> [String] {
         switch SupportedAgentKind(rawValue: kind) {
+        case .claude:
+            // Claude Code 2.1.296's live capture: Enter picks the selected
+            // "No, exit" or "Yes, I trust this folder".
+            ["quick safety check: is this a project", "no, exit", "yes, i trust this folder"]
         case .grok:
             // grok 1.0.50, in a folder with project config (AGENTS.md,
             // `.claude/settings.json`, `.grok/hooks`) missing from

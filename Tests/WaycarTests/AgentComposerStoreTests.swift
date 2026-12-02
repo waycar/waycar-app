@@ -832,6 +832,96 @@ struct AgentComposerStoreTests {
         #expect(await transport.agentPromptParams.isEmpty)
     }
 
+    /// A pending launch's Blocked is a startup question, even if the screen
+    /// check cannot read it. No draft bytes may answer it through Attach.
+    @Test func blockedPendingLaunchKeepsTheDraftOutOfTheAttach() async throws {
+        let agent = Agent(AgentInfo(
+            agentStatus: .blocked, focused: false, paneID: "w1:p1", revision: 1,
+            tabID: "w1:t1", terminalID: "term-1", workspaceID: "w1",
+            agent: "claude", launchPending: true))
+        let transport = ScriptedTransport()
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: agent.status,
+            isLaunchPending: { agent.launchPending },
+            checkInputScreen: { _ in throw TransportError.timedOut }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "yes, start with the tests")
+
+        #expect(await store.send() == .failed)
+
+        let message = try #require(store.messages.first)
+        #expect(message.state == .failed(
+            "The Agent is asking a question. Answer it in the terminal, then send again."))
+        #expect(message.text == "yes, start with the tests")
+        #expect(writes.isEmpty)
+        #expect(await transport.agentPromptParams.isEmpty)
+        store.withdrawToDraft(message.id)
+        #expect(store.draft == "yes, start with the tests")
+    }
+
+    /// The Composer reads the current launch flag, not the one it opened
+    /// with: once the launch clears, a Blocked approval takes input again.
+    @Test func aClearedLaunchLetsABlockedApprovalUseTheAttach() async throws {
+        let transport = ScriptedTransport()
+        var launchPending = true
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: .blocked,
+            isLaunchPending: { launchPending }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "n")
+        #expect(await store.send() == .failed)
+        #expect(writes.isEmpty)
+        let message = try #require(store.messages.first)
+
+        launchPending = false
+
+        #expect(await store.retry(message.id) == .deliveredViaAttach)
+        #expect(store.messages.first?.state == .delivered(.acknowledged))
+        #expect(writes == [Data("n".utf8)])
+        #expect(await transport.agentPromptParams.isEmpty)
+    }
+
+    /// A stale status can miss the question until herdr refuses the prompt.
+    /// The launch flag still keeps that refusal from falling back to Attach.
+    @Test func agentBlockedPendingLaunchKeepsTheDraftOutOfTheAttach() async throws {
+        let transport = ScriptedTransport()
+        await transport.setAgentPromptFailure(
+            HerdrAPIError(code: "agent_blocked", message: "agent is blocked"))
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", isLaunchPending: { true }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "no, explain it first")
+
+        #expect(await store.send() == .failed)
+
+        let message = try #require(store.messages.first)
+        #expect(message.state == .failed(
+            "The Agent is asking a question. Answer it in the terminal, then send again."))
+        #expect(message.text == "no, explain it first")
+        #expect(writes.isEmpty)
+        #expect(await transport.agentPromptParams.count == 1)
+        store.withdrawToDraft(message.id)
+        #expect(store.draft == "no, explain it first")
+    }
+
     @Test func reconnectStatusUpdatesDoNotTouchTheLocalDraft() async throws {
         let transport = ScriptedTransport()
         let (updates, continuation) = AsyncStream.makeStream(

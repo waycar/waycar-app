@@ -444,21 +444,23 @@ struct AgentScreenTests {
     }
 
     @Test(arguments: [
+        ("claude", TmuxScreenDetectorTests.claudeTrust2296),
         ("grok", AgentScreenTests.grokTrust),
         ("gemini", AgentScreenTests.geminiTrust),
         ("qwen", AgentScreenTests.qwenTrust),
         ("muse", TmuxScreenDetectorTests.museTrust),
     ])
     func trustDialogsAreRecognized(kind: String, rows: [String]) {
-        #expect(AgentScreen.readiness(kind: kind).hasTrustDialog)
+        #expect(AgentScreen.hasTrustDialog(kind: kind))
         #expect(AgentScreen.trustDialogShown(kind: kind, screen: Self.screen(rows)))
         // Each kind's own dialog only.
-        for other in ["grok", "gemini", "qwen", "muse"] where other != kind {
+        for other in ["claude", "grok", "gemini", "qwen", "muse"] where other != kind {
             #expect(!AgentScreen.trustDialogShown(kind: other, screen: Self.screen(rows)))
         }
     }
 
     @Test(arguments: [
+        ("claude", TmuxScreenDetectorTests.claudePermission.split(separator: "\n").map(String.init)),
         ("grok", AgentScreenTests.grokIdle),
         ("gemini", AgentScreenTests.geminiIdle),
         ("qwen", AgentScreenTests.qwenIdle),
