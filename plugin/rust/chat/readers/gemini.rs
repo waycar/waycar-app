@@ -461,7 +461,9 @@ mod edge_tests {
         std::fs::create_dir_all(&real).unwrap();
         let link = dir.join(&["proj-link"]);
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let hash = sha256_hex(real.as_bytes());
+        // macOS's temp directory can itself be a symlink (/var -> /private/var).
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        let hash = sha256_hex(canonical.to_str().unwrap().as_bytes());
         let file = write_lines(
             &dir.join(&["tmp", "p", "chats", "session-a-aaaaaaaa.jsonl"]),
             &session_lines("s", &hash, &iso(1_000.0)),

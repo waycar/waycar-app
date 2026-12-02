@@ -2695,6 +2695,9 @@ final class ConsoleStore {
             initialStatus: initialStatus,
             statusUpdates: agentStatusUpdates(for: id),
             outbox: composerOutbox(for: id),
+            isLaunchPending: { [weak self] in
+                self?.addressableAgent(id)?.agent.launchPending == true
+            },
             checkInputScreen: { [weak self] target in
                 guard let self else { throw TransportError.cancelled }
                 try await self.checkAgentInputScreen(target, on: hostID)
@@ -4514,6 +4517,35 @@ final class ConsoleStore {
         guard agent.agent.workspaceID != toWorkspaceID else { return nil }
         let (projection, current) = try await verifiedRow(for: agent)
         guard current.agent.workspaceID != toWorkspaceID else { return nil }
+        return try await move(
+            current, to: .newTab(PaneMoveDestinationNewTab(workspaceID: toWorkspaceID)),
+            on: projection, hostID: hostID)
+    }
+
+    /// Moves the Agent into a new Workspace on its Host named `label`; with
+    /// no label the runtime names it after the Agent's folder (herdr's
+    /// automatic label, tmux's directory name). herdr builds the Workspace
+    /// around the moved pane and tmux drops the placeholder window it
+    /// creates, so no extra shell is left. Pins, marks and the reply as in
+    /// ``moveAgent(_:toWorkspaceID:on:)``.
+    @discardableResult
+    func moveAgentToNewWorkspace(
+        _ agent: ConsoleAgent,
+        label: String?,
+        on hostID: Host.ID
+    ) async throws -> PaneMoveResponse {
+        let (projection, current) = try await verifiedRow(for: agent)
+        return try await move(
+            current, to: .newWorkspace(PaneMoveDestinationNewWorkspace(label: label)),
+            on: projection, hostID: hostID)
+    }
+
+    /// One verified row's `pane.move`, carrying its pin and unread mark to
+    /// the pane id the reply names.
+    private func move(
+        _ current: ConsoleAgent, to destination: PaneMoveDestination,
+        on projection: HostConsoleProjection, hostID: Host.ID
+    ) async throws -> PaneMoveResponse {
         let movedPaneID = current.agent.paneID
         let movedID = ConsoleAgent.ID(hostID: hostID, paneID: movedPaneID)
         // herdr moves the pane before the reply names its new id; a snapshot
@@ -4521,7 +4553,7 @@ final class ConsoleStore {
         unread.beginMove(movedID)
         let response: PaneMoveResponse
         do {
-            response = try await projection.movePane(movedPaneID, toWorkspaceID: toWorkspaceID)
+            response = try await projection.movePane(movedPaneID, to: destination)
         } catch {
             unread.cancelMove(movedID)
             throw error

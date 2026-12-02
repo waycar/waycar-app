@@ -3,7 +3,7 @@ import Observation
 
 /// The Console rename actions' form logic (#98): one store per presented
 /// rename sheet, covering `agent.rename`, `workspace.rename` and a shell
-/// row's `tab.rename`. The
+/// row's `tab.rename`, and the name of Move to Workspace's New Workspace. The
 /// new name lands in the Console through the store's normal snapshot/delta
 /// machinery — this store only fires the RPC and reports its outcome; the
 /// sheet dismisses itself on `.renamed`.
@@ -42,6 +42,10 @@ final class RenameStore {
         /// workspace label any non-empty text is accepted, and an empty one
         /// is withheld so a shell never loses the name the Console shows.
         case tab
+        /// Move to Workspace › New Workspace…: the new Workspace's name. Any
+        /// text, or none: an empty name lets the runtime name it after the
+        /// Agent's folder, as New Agent's Name field does.
+        case newWorkspace(folderName: String)
     }
 
     let subject: Subject
@@ -79,21 +83,36 @@ final class RenameStore {
         case .agent:
             guard let value = submittedValue else { return nil }
             return AgentName.validationError(value)
+        case .workspace, .tab, .newWorkspace:
+            return nil
+        }
+    }
+
+    /// What an empty name means, for the forms that accept one; nil for the
+    /// workspace and tab renames.
+    var clearHint: String? {
+        switch subject {
+        case .agent(let detectedKind):
+            return "Leave empty to fall back to the detected kind (\(detectedKind))."
+        case .newWorkspace(let folderName):
+            return folderName.isEmpty
+                ? "Leave it empty to use the folder name."
+                : "Leave it empty to use the folder name, \(folderName)."
         case .workspace, .tab:
             return nil
         }
     }
 
-    /// The clear-semantics hint for the agent form; nil for workspaces.
-    var clearHint: String? {
-        guard case .agent(let detectedKind) = subject else { return nil }
-        return "Leave empty to fall back to the detected kind (\(detectedKind))."
+    /// The sheet's confirm button.
+    var confirmTitle: String {
+        if case .newWorkspace = subject { return "Move" }
+        return "Save"
     }
 
     var canSubmit: Bool {
         guard state != .renaming, validationMessage == nil else { return false }
         switch subject {
-        case .agent:
+        case .agent, .newWorkspace:
             return true
         case .workspace, .tab:
             return submittedValue != nil
@@ -117,7 +136,7 @@ final class RenameStore {
             try await rename(submittedValue)
             state = .renamed
         } catch {
-            state = .failed(Self.message(for: error))
+            state = .failed(Self.message(for: error, subject: subject))
         }
     }
 
@@ -141,6 +160,15 @@ final class RenameStore {
         labelled(.tab, currentLabel: currentLabel, rename: rename)
     }
 
+    /// Move to Workspace › New Workspace…: `move` gets the trimmed name, or
+    /// nil for the runtime's folder-name default.
+    static func newWorkspace(
+        folderName: String,
+        move: @escaping (String?) async throws -> Void
+    ) -> RenameStore {
+        RenameStore(subject: .newWorkspace(folderName: folderName), currentValue: "", rename: move)
+    }
+
     private static func labelled(
         _ subject: Subject,
         currentLabel: String,
@@ -155,8 +183,10 @@ final class RenameStore {
         }
     }
 
-    private static func message(for error: any Error) -> String {
-        switch error {
+    private static func message(for error: any Error, subject: Subject) -> String {
+        // A move fails like the menu's own moves ("Could Not Move Agent").
+        if case .newWorkspace = subject { return ConsoleStore.failureMessage(for: error) }
+        return switch error {
         case TransportError.sshUnreachable:
             "The Host is not connected."
         case TransportError.timedOut:

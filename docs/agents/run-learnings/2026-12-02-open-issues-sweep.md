@@ -1,4 +1,4 @@
-# 2026-12-02 — Open issues sweep: one Jump Host deadline (#15), old repo triage
+# 2026-12-02 — Open issues sweep: #15, then 13 issues moved from the old repo
 
 - **Worked:** `connectThrough` now recomputes the time left before the
   target handshake (#15). The red proof needed no load:
@@ -18,3 +18,16 @@
 - **Watch out:** a new package-lane test changes three places: the pinned
   name list and count in `scripts/run-ci-ios-tests.sh`, and the counts in
   `Packages/WaycarSSH/README.md`.
+- **Broke:** with 11 workers each queuing `mac_run`, the Mac's FIFO grew
+  to hours (a 2-minute package lane waited about 4 h, and one session
+  expired after 180 min still queued). Batch each worker's red proof and
+  green run into one session, and run Linux-only proofs (plugin, Python
+  scripts) on the agent host.
+- **Watch out:** workers branching from one base and cherry-picked in turn
+  all add a line under `CHANGELOG.md`'s `### Fixed`; every pick conflicts
+  there. Keep both lines and check no blank line splits the list.
+- **Watch out:** a readiness rule that reads the screen before every
+  prompt costs each prompt herdr's ~100 ms API tick and breaks the pinned
+  no-screen-read E2E; put a dialog check on the Blocked path, which
+  already reads the screen.
+

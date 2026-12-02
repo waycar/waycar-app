@@ -135,6 +135,8 @@ struct ConsoleView: View {
     @State private var moveAgentError: String?
     /// The herdr row whose tab the card menu's Rename Tab is renaming.
     @State private var renamingTabOf: ConsoleAgent?
+    /// The row Move to Workspace's New Workspace… is naming a Workspace for.
+    @State private var newWorkspaceFor: ConsoleAgent?
     /// Start Session's per-Host in-flight guard and failure text.
     @State private var sessionStarter = TmuxSessionStarter()
     /// The one row whose swipe-to-close is open; scrolling shuts it.
@@ -993,6 +995,21 @@ struct ConsoleView: View {
                     presentation: ConsoleSheetPresentation(
                         horizontalSizeClass: horizontalSizeClass)))
             }
+            .sheet(item: $newWorkspaceFor) { agent in
+                RenameSheetView(
+                    title: "New Workspace",
+                    store: RenameStore.newWorkspace(
+                        folderName: agent.agent.cwd.split(separator: "/").last.map(String.init) ?? ""
+                    ) { label in
+                        try await runMove(agent) {
+                            try await console.moveAgentToNewWorkspace(
+                                agent, label: label, on: agent.hostID)
+                        }
+                    })
+                .modifier(ConsoleSheetPresentationModifier(
+                    presentation: ConsoleSheetPresentation(
+                        horizontalSizeClass: horizontalSizeClass)))
+            }
             .sheet(item: $resumedZellijSession) { row in
                 ClosedZellijSessionTerminalView(
                     row: row, console: console, terminal: terminal, hosts: hosts.hosts,
@@ -1725,11 +1742,18 @@ struct ConsoleView: View {
                 .accessibilityHint("Lists this Agent as Done until you open it.")
             }
             // The move path: Workspace is a menu, so there is no drop target.
-            if !moveWorkspaces(for: agent).isEmpty {
+            if ConsoleBulkActions.canMove(agent) {
                 Menu {
-                    ForEach(moveWorkspaces(for: agent)) { workspace in
-                        Button(workspace.label) {
-                            moveAgent(agent, to: workspace)
+                    Button("New Workspace…", systemImage: "plus") {
+                        newWorkspaceFor = agent
+                    }
+                    let targets = moveWorkspaces(for: agent)
+                    if !targets.isEmpty {
+                        Divider()
+                        ForEach(targets) { workspace in
+                            Button(workspace.label) {
+                                moveAgent(agent, to: workspace)
+                            }
                         }
                     }
                 } label: {
@@ -1775,39 +1799,43 @@ struct ConsoleView: View {
         heldAgent = console.held(heldAgent, afterMarkChangeOn: id)
     }
 
-    /// Workspaces offered as move targets for one Agent: the Agent's Host's
-    /// known workspaces, minus the one it already lives in (a same-workspace
-    /// move is a no-op, so it must not be offered).
+    /// Workspaces offered as move targets for one Agent, minus the one it
+    /// already lives in (a same-workspace move is a no-op).
     private func moveWorkspaces(for agent: ConsoleAgent) -> [ConsoleWorkspace] {
-        // herdr-core has no `pane.move`: no Move to Workspace on its rows.
-        guard agent.backend.capabilities.renaming, agent.backend != .zellij else { return [] }
-        return (console.workspacesByHost[agent.hostID] ?? [])
-            .filter { $0.id != agent.agent.workspaceID }
+        ConsoleBulkActions.moveTargets(
+            for: [agent], in: console.workspacesByHost[agent.hostID] ?? [])
     }
 
-    /// Moves the Agent into `workspace` (`pane.move`). When the moved Agent
-    /// was the open detail the selection re-targets to its new pane id —
-    /// herdr re-keys the pane during the move and reports the new id in the
-    /// reply.
+    /// Moves the Agent into `workspace` (`pane.move`); a failure shows the
+    /// Could Not Move Agent alert.
     private func moveAgent(_ agent: ConsoleAgent, to workspace: ConsoleWorkspace) {
-        let hostID = agent.hostID
-        // Moving an Agent is using it: a resume pending on it stays live.
-        console.noteUserInput(to: agent.id)
         Task {
             do {
-                let response = try await console.moveAgent(
-                    agent, toWorkspaceID: workspace.id, on: hostID)
-                guard let response,
-                    notificationRouter.path.last == agent.id
-                else { return }
-                let newID = ConsoleAgent.ID(
-                    hostID: hostID, paneID: response.moveResult.pane.paneID)
-                guard newID != agent.id else { return }
-                notificationRouter.retarget(from: agent.id, to: newID)
+                try await runMove(agent) {
+                    try await console.moveAgent(
+                        agent, toWorkspaceID: workspace.id, on: agent.hostID)
+                }
             } catch {
                 moveAgentError = ConsoleStore.failureMessage(for: error)
             }
         }
+    }
+
+    /// Runs one of the Agent's moves. When the moved Agent was the open
+    /// detail the selection re-targets to its new pane id: herdr re-keys the
+    /// pane during the move and reports the new id in the reply.
+    private func runMove(
+        _ agent: ConsoleAgent, _ move: () async throws -> PaneMoveResponse?
+    ) async throws {
+        // Moving an Agent is using it: a resume pending on it stays live.
+        console.noteUserInput(to: agent.id)
+        guard let response = try await move(),
+            notificationRouter.path.last == agent.id
+        else { return }
+        let newID = ConsoleAgent.ID(
+            hostID: agent.hostID, paneID: response.moveResult.pane.paneID)
+        guard newID != agent.id else { return }
+        notificationRouter.retarget(from: agent.id, to: newID)
     }
 
     /// Enters Selection Mode with `id` checked; an open swipe shuts.
@@ -1898,8 +1926,8 @@ struct ConsoleView: View {
         _ availability: ConsoleBulkMoveAvailability, agents: [ConsoleAgent]
     ) -> [ConsoleWorkspace] {
         guard case .available(let hostID) = availability else { return [] }
-        return (console.workspacesByHost[hostID] ?? [])
-            .filter { workspace in agents.contains { $0.agent.workspaceID != workspace.id } }
+        return ConsoleBulkActions.moveTargets(
+            for: agents, in: console.workspacesByHost[hostID] ?? [])
             .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 

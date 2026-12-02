@@ -2272,6 +2272,8 @@ struct AgentTerminalView: View {
 
     private var messageJumpAvailability: MessageJumpControlAvailability {
         MessageJumpControlAvailability.evaluate(
+            transport: attach.terminal.runningFlavor,
+            isAgent: !agent.isShell,
             isAlternateScreen: messageJump.scrollControl.isAlternateScreen,
             canScrollRemoteContent: messageJump.scrollControl.canScrollRemoteContent,
             reach: messageJump.reach,

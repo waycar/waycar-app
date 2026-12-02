@@ -128,7 +128,7 @@ private extension Agent {
         var renamed = Agent(
             terminalID: terminalID, kind: kind, title: title, status: status,
             workspaceID: workspaceID, tabID: tabID, paneID: paneID, cwd: cwd,
-            revision: revision, name: name, terminalTitle: terminalTitle,
+            revision: revision, name: name, launchPending: launchPending, terminalTitle: terminalTitle,
             terminalTitleStripped: terminalTitleStripped, paneTitle: paneTitle,
             agentSession: agentSession, tokens: tokens, stateLabels: stateLabels,
             stateChangeSeq: stateChangeSeq)

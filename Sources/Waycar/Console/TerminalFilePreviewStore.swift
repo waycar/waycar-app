@@ -443,7 +443,6 @@ final class TerminalFilePreviewStore {
     /// extension would hand the bytes to that app's Quick Look extension.
     private nonisolated static let nativelyPreviewableTypes: Set<UTType> = {
         var types: Set<UTType> = [
-            .png, .jpeg, .gif, .heic, .heif, .webP,
             .pdf,
             .plainText, .json,
             .swiftSource, .cSource, .cHeader, .cPlusPlusSource, .cPlusPlusHeader,
@@ -457,7 +456,7 @@ final class TerminalFilePreviewStore {
         for identifier in ["com.apple.m4a-audio", "com.apple.m4v-video"] {
             if let type = UTType(identifier) { types.insert(type) }
         }
-        return types
+        return types.union(ImageThumbnail.allowedTypes)
     }()
 }
 

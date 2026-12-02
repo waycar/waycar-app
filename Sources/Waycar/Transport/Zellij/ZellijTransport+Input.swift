@@ -38,13 +38,17 @@ extension ZellijTransport {
     }
 
     /// Checks the visible screen before any bytes are sent, including on Agents not launched here.
-    private func inputScreen(_ id: ZellijPaneID, kind: String) async throws -> String {
+    private func inputScreen(
+        _ id: ZellijPaneID, kind: String, checkingBlockedInput: Bool = false
+    ) async throws -> String {
         let screen = try await exec(commands.dumpScreen(id))
         let readiness = AgentScreen.readiness(kind: kind)
+        let checksTrust = checkingBlockedInput
+            ? AgentScreen.hasTrustDialog(kind: kind) : readiness.hasTrustDialog
         if readiness.hasSignInScreen, AgentScreen.signInRequired(kind: kind, screen: screen) {
             throw AgentSignInRequiredError(kind: kind, target: id.description)
         }
-        if readiness.hasTrustDialog, AgentScreen.trustDialogShown(kind: kind, screen: screen) {
+        if checksTrust, AgentScreen.trustDialogShown(kind: kind, screen: screen) {
             throw AgentFolderTrustRequiredError(kind: kind, target: id.description)
         }
         return screen
@@ -52,7 +56,7 @@ extension ZellijTransport {
 
     func checkAgentInputScreen(target: String) async throws {
         let id = try Self.paneID(target)
-        _ = try await inputScreen(id, kind: agent(id).kind)
+        _ = try await inputScreen(id, kind: agent(id).kind, checkingBlockedInput: true)
     }
 
     func promptAgent(_ params: AgentPromptParams) async throws -> Agent {

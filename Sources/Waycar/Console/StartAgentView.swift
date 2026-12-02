@@ -681,74 +681,92 @@ struct StartWorkspacePicker: View {
     }
 
     var body: some View {
-        Menu {
-            Picker("Workspace", selection: selection) {
-                if selectedWorkspaceID == nil && !isNewWorkspaceSelected {
-                    Text(emptyTitle).tag(Selection?.none)
+        // Like ConsoleBarMenu, keep the changing value outside the Menu's
+        // label so its closing animation cannot hide the selected Workspace.
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 12) {
+                Text(startsInFolder ? "Folder" : "Workspace")
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 12)
+                Text(selectedTitle)
+                    .foregroundStyle(Color.secondary)
+                    .multilineTextAlignment(.trailing)
+                if selectedIsTmux {
+                    TmuxBadge(accessibilityLabel: "tmux session")
                 }
-                ForEach(workspaces) { workspace in
-                    Text(StartWorkspacePicker.menuTitle(
-                        workspace, isTmux: tmuxWorkspaceIDs.contains(workspace.id)))
-                        .tag(Selection?.some(.existing(workspace.id)))
-                }
-                if newDirectory != nil {
-                    Text(directoryName).tag(Selection?.some(.newWorkspace))
-                } else if isNewWorkspaceSelected {
-                    Text("Home").tag(Selection?.some(.newWorkspace))
-                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.secondary)
+                    .accessibilityHidden(true)
             }
-            .disabled(workspaces.isEmpty && newDirectory == nil)
-
-            Divider()
-            Group {
-                if browsesFolders {
-                    Button(action: onNewWorkspace) {
-                        Label(newWorkspaceTitle, systemImage: "folder.badge.plus")
-                    }
-                } else {
-                    // A menu draws a second Text as the item's subtitle.
-                    Button(action: onSelectNewWorkspace) {
-                        Text(startsInFolder ? "Home Folder" : "New Workspace")
-                        Text(
-                            startsInFolder
-                                ? "Other folders need a connection."
-                                : "In Home. Other folders need a connection.")
-                        Image(systemName: "folder.badge.plus")
-                    }
-                }
+            if isNewWorkspaceSelected, let newDirectory {
+                Text(newDirectory)
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.trailing)
             }
-            .accessibilityIdentifier("new-workspace")
-        } label: {
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(spacing: 12) {
-                    Text(startsInFolder ? "Folder" : "Workspace")
-                        .foregroundStyle(Color.primary)
-                    Spacer(minLength: 12)
-                    Text(selectedTitle)
-                        .foregroundStyle(Color.secondary)
-                        .multilineTextAlignment(.trailing)
-                    if selectedIsTmux {
-                        TmuxBadge(accessibilityLabel: "tmux session")
-                    }
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.secondary)
-                        .accessibilityHidden(true)
-                }
-                if isNewWorkspaceSelected, let newDirectory {
-                    Text(newDirectory)
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.trailing)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .contentShape(Rectangle())
+        .opacity(canBrowse ? 1 : 0.4)
+        .accessibilityHidden(true)
+        .overlay {
+            Menu {
+                Picker("Workspace", selection: selection) {
+                    if selectedWorkspaceID == nil && !isNewWorkspaceSelected {
+                        Text(emptyTitle).tag(Selection?.none)
+                    }
+                    ForEach(workspaces) { workspace in
+                        Text(StartWorkspacePicker.menuTitle(
+                            workspace, isTmux: tmuxWorkspaceIDs.contains(workspace.id)))
+                            .tag(Selection?.some(.existing(workspace.id)))
+                    }
+                    if newDirectory != nil {
+                        Text(directoryName).tag(Selection?.some(.newWorkspace))
+                    } else if isNewWorkspaceSelected {
+                        Text("Home").tag(Selection?.some(.newWorkspace))
+                    }
+                }
+                .disabled(workspaces.isEmpty && newDirectory == nil)
+
+                Divider()
+                Group {
+                    if browsesFolders {
+                        Button(action: onNewWorkspace) {
+                            Label(newWorkspaceTitle, systemImage: "folder.badge.plus")
+                        }
+                    } else {
+                        // A menu draws a second Text as the item's subtitle.
+                        Button(action: onSelectNewWorkspace) {
+                            Text(startsInFolder ? "Home Folder" : "New Workspace")
+                            Text(
+                                startsInFolder
+                                    ? "Other folders need a connection."
+                                    : "In Home. Other folders need a connection.")
+                            Image(systemName: "folder.badge.plus")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("new-workspace")
+            } label: {
+                Color.clear.contentShape(Rectangle())
+            }
+            .menuOrder(.fixed)
+            .hoverEffectDisabled()
+            .accessibilityLabel(startsInFolder ? "Folder" : "Workspace")
+            .accessibilityValue(selectionAccessibilityValue)
+            .accessibilityIdentifier("start-workspace-picker")
+        }
+        .hoverEffect(.highlight)
         .disabled(!canBrowse)
-        .accessibilityIdentifier("start-workspace-picker")
+    }
+
+    private var selectionAccessibilityValue: String {
+        if isNewWorkspaceSelected, let newDirectory {
+            return "\(selectedTitle), \(newDirectory)"
+        }
+        return selectedIsTmux ? "\(selectedTitle), tmux session" : selectedTitle
     }
 
     /// A menu entry: the Workspace's label, then "· tmux" for a marked one.

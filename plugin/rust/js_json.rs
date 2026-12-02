@@ -22,9 +22,10 @@ use std::collections::HashMap;
 
 use crate::jsx;
 
-/// V8's parser is iterative; this one recurses, so it stops here instead of
-/// overflowing the stack. No real config file nests anywhere near this deep.
-pub const MAX_DEPTH: usize = 2000;
+/// V8's parser is iterative; this one recurses. Keep the limit at 128 (like
+/// serde_json) so even small test-thread stacks can reject abusive nesting.
+/// Real agent configs and transcripts do not need hundreds of nested containers.
+pub const MAX_DEPTH: usize = 128;
 const STACK_OVERFLOW: &str = "Maximum call stack size exceeded";
 
 #[derive(Debug, Clone)]
@@ -850,9 +851,19 @@ mod tests {
 
     #[test]
     fn nesting_beyond_the_limit_fails_cleanly() {
-        let deep = "[".repeat(MAX_DEPTH + 1);
-        assert_eq!(parse(&deep).unwrap_err(), STACK_OVERFLOW);
-        let ok = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
-        assert!(parse(&ok).is_ok());
+        // Core regression: check arrays and objects on a macOS-sized test stack.
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+                    let deep = open.repeat(MAX_DEPTH + 1);
+                    assert_eq!(parse(&deep).unwrap_err(), STACK_OVERFLOW);
+                    let ok = format!("{}0{}", open.repeat(MAX_DEPTH), close.repeat(MAX_DEPTH));
+                    assert!(parse(&ok).is_ok());
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

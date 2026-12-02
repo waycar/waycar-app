@@ -1165,6 +1165,9 @@ final actor ScriptedTransport: Transport {
             let destinationWorkspace = destination.workspaceID
         {
             workspaceID = destinationWorkspace
+        } else if case .newWorkspace = params.destination {
+            // herdr builds a fresh Workspace around the moved pane.
+            workspaceID = "wnew"
         } else {
             workspaceID = params.paneID.split(separator: ":").first.map(String.init) ?? "w1"
         }

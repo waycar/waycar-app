@@ -402,7 +402,12 @@ When a coordinator splits one change across workers:
   before the next `setSnapshot`, emit or count baseline. That second
   snapshot reads a `setSnapshot` staged for after an action too, so an
   action that checks identity (worktree removal, move) finds its target
-  already gone (`.staleIdentity`). A step that only needs a fresh snapshot
+  already gone (`.staleIdentity`). A wait for the replacement subscribe
+  (`capturedSubscriptions`) does not mean its snapshot ran;
+  `snapshotFetchCount >= 2` does. A seeded projection's first subscribe
+  already carries the panes, so one snapshot is its whole cycle: wait for
+  `!projection.isAwaitingSnapshot` there, not `waitForInitialConsoleSync`.
+  A step that only needs a fresh snapshot
   can `await store.refreshSidebarLayouts()`, which waits for every resync.
   A reconnect is such a change: the new connection subscribes without the
   panes, snapshots, then resubscribes and snapshots again, and a
@@ -482,17 +487,17 @@ When a coordinator splits one change across workers:
   compare samples with the live value too: samples stable at 0 say nothing
   about an inset published since. To reproduce it, a throwaway test lists
   its simulator's processes (`sysctl` `KERN_PROC_ALL`, parent `getppid()`,
-  the test host's own `launchd_sim`) and `SIGKILL`s `InputUI`. First
-  responder after a run-loop turn belongs to UIKit: check it synchronously,
-  or check what the surface itself decided (`wantsKeyboard`) behind a
-  `mainQueueTurn()` barrier.
-- An XCUI failure ends the test or teardown block it happens in, even
-  inside `XCTExpectFailure` with `continueAfterFailure` on, so a retry loop
-  inside one test never retries (separate teardown blocks do), and
-  `-retry-tests-on-failure` retries at once, still inside a startup failure
-  window. mac_run's log has only pass/fail lines: read the failing call from
-  the session clone's xcresult over `ssh mac`
-  (`xcrun xcresulttool get test-results tests|activities`).
+  the test host's own `launchd_sim`) and `SIGKILL`s `InputUI`.
+- First responder after a run-loop turn belongs to UIKit: check it only
+  synchronously. Across a turn, check what the surface itself decided
+  (`wantsKeyboard`) behind a `mainQueueTurn()` barrier.
+- An XCUI failure ends the test or teardown block it happens in, even inside
+  `XCTExpectFailure` with `continueAfterFailure` on, so a retry loop inside
+  one test never retries (separate teardown blocks do), and
+  `-retry-tests-on-failure` retries at once, still inside a startup
+  failure's window. `mac_run`'s log has only pass/fail lines: the failing
+  call is in the xcresult's activities
+  (`xcrun xcresulttool get test-results activities`).
 
 **Shell**
 

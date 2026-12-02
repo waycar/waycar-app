@@ -81,10 +81,10 @@ protocol Transport: Sendable {
     func promptAgent(_ params: AgentPromptParams) async throws -> Agent
 
     /// Fails `AgentSignInRequiredError` or `AgentFolderTrustRequiredError`
-    /// while `target`'s Agent shows the screen `promptAgent` refuses for
-    /// its kind (`AgentScreen.InputReadiness`); sends nothing. The
-    /// Composer asks it before typing into a Blocked Agent's Attach,
-    /// since tmux and herdr read some of those screens as Blocked.
+    /// while `target`'s Agent shows a known sign-in or folder-trust screen;
+    /// sends nothing. The Composer asks it before typing into a Blocked
+    /// Agent's Attach. This includes dialogs the backend already reports
+    /// as Blocked, which ordinary prompts need not read.
     func checkAgentInputScreen(target: String) async throws
 
     /// Stops `target`'s current run, leaving queued follow-ups in place.
@@ -1395,6 +1395,9 @@ struct Agent: Sendable, Equatable {
     /// The Console folds `pane.agent_status_changed` deltas in place between
     /// snapshots, through `replaceStatus(_:)`.
     private(set) var status: AgentStatus
+    /// herdr has not promoted this launch yet. Blocked is a startup question,
+    /// not an established Agent's approval input.
+    let launchPending: Bool
     /// Whether `status` was replaced after the snapshot that reported
     /// `stateChangeSeq` — a delta carries no sequence, so the snapshot's
     /// no longer belongs to the status shown.
@@ -1439,7 +1442,7 @@ struct Agent: Sendable, Equatable {
     init(
         terminalID: String, kind: String, title: String, status: AgentStatus,
         workspaceID: String, tabID: String, paneID: String, cwd: String, revision: Int,
-        name: String? = nil,
+        name: String? = nil, launchPending: Bool = false,
         terminalTitle: String? = nil, terminalTitleStripped: String? = nil,
         paneTitle: String? = nil, agentSession: AgentSessionInfo? = nil,
         tokens: [String: String] = [:],
@@ -1458,6 +1461,7 @@ struct Agent: Sendable, Equatable {
         self.stateLabels = stateLabels
         self.stateChangeSeq = stateChangeSeq
         self.status = status
+        self.launchPending = launchPending
         self.workspaceID = workspaceID
         self.tabID = tabID
         self.paneID = paneID
@@ -1481,6 +1485,7 @@ struct Agent: Sendable, Equatable {
             cwd: info.cwd ?? "",
             revision: info.revision,
             name: Self.nonEmpty(info.displayAgent) ?? Self.nonEmpty(info.name),
+            launchPending: info.launchPending ?? false,
             terminalTitle: info.terminalTitle,
             terminalTitleStripped: info.terminalTitleStripped,
             paneTitle: info.title,

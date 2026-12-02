@@ -1203,32 +1203,38 @@ struct TmuxTransportTests {
         try await transport.close()
     }
 
-    /// tmux's screen rules read grok's trust dialog as Blocked, and the
-    /// Composer types into a Blocked Agent's Attach: it asks this check
-    /// first, which reads the screen, writes no input, and refuses while
-    /// the dialog shows.
-    @Test func inputScreenCheckRefusesABlockedTrustDialog() async throws {
+    /// tmux reports trust dialogs as Blocked, including Claude's, which
+    /// ordinary prompts need not read. Only the explicit Blocked check
+    /// reads those markers; an established approval is still writable.
+    @Test(arguments: [
+        ("grok", AgentScreenTests.grokTrust, AgentScreenTests.grokIdle),
+        ("claude", TmuxScreenDetectorTests.claudeTrust2296,
+            TmuxScreenDetectorTests.claudePermission.split(separator: "\n").map(String.init)),
+    ])
+    func inputScreenCheckRefusesABlockedTrustDialog(
+        kind: String, dialog: [String], approvalOrIdle: [String]
+    ) async throws {
         let host = TmuxHostScript()
         host.update {
             $0.sessionRecords = [Self.sessionRecord("$1", "main")]
-            $0.windowRecords = [Self.windowRecord("@2", session: "$1", name: "grok")]
+            $0.windowRecords = [Self.windowRecord("@2", session: "$1", name: kind)]
             $0.paneRecords = [
                 Self.paneRecord(
-                    "%3", session: "$1", window: "@2", command: "grok", agent: "grok",
+                    "%3", session: "$1", window: "@2", command: kind, agent: kind,
                     status: "blocked")
             ]
-            $0.lineRules = [("capture-pane", [.ok(AgentScreenTests.grokTrust)])]
+            $0.lineRules = [("capture-pane", [.ok(dialog)])]
         }
         let (transport, fake) = try await Self.open(host)
         _ = try await transport.sessionSnapshot()
         let channel = try #require(await fake.controlChannels.first)
 
-        await #expect(throws: AgentFolderTrustRequiredError(kind: "grok", target: "tmux:%3")) {
+        await #expect(throws: AgentFolderTrustRequiredError(kind: kind, target: "tmux:%3")) {
             try await transport.checkAgentInputScreen(target: "tmux:%3")
         }
         #expect(!channel.writtenLines.contains { $0.contains("paste-buffer") || $0.contains("send-keys") })
 
-        host.update { $0.lineRules = [("capture-pane", [.ok(AgentScreenTests.grokIdle)])] }
+        host.update { $0.lineRules = [("capture-pane", [.ok(approvalOrIdle)])] }
         try await transport.checkAgentInputScreen(target: "tmux:%3")
         try await transport.close()
     }

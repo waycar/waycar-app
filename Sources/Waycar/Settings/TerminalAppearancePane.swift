@@ -35,35 +35,42 @@ struct TerminalAppearancePane: View {
             }
             .background(.quaternary, in: .rect(cornerRadius: 10))
 
-            Menu {
-                ForEach(fonts.availableOptions) { option in
-                    Button {
-                        fonts.select(option)
-                    } label: {
-                        if option == fonts.selection {
-                            Label(option.title, systemImage: "checkmark")
-                        } else {
-                            Text(option.title)
+            // Use ConsoleBarMenu's stable drawn label and clear menu target.
+            HStack(spacing: 6) {
+                Text(fonts.selection.title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.quaternary, in: .rect(cornerRadius: 10))
+            .accessibilityHidden(true)
+            .overlay {
+                Menu {
+                    ForEach(fonts.availableOptions) { option in
+                        Button {
+                            fonts.select(option)
+                        } label: {
+                            if option == fonts.selection {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
                         }
                     }
+                } label: {
+                    Color.clear.contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(fonts.selection.title)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
-                .background(.quaternary, in: .rect(cornerRadius: 10))
+                .hoverEffectDisabled()
+                .accessibilityLabel("Terminal font")
+                .accessibilityValue(fonts.selection.title)
             }
-            .accessibilityLabel("Terminal font")
-            .accessibilityValue(fonts.selection.title)
+            .hoverEffect(.highlight)
         }
     }
 

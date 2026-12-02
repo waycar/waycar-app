@@ -206,6 +206,9 @@ final class AgentComposerStore: ComposerTrayLifecycle {
     private let now: @MainActor () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
     private let delivery: Delivery
+    /// Reads the Console's latest launch flag, including updates that arrive
+    /// during a prompt or screen check. An established approval stays writable.
+    private let isLaunchPending: @MainActor () -> Bool
     /// The Transport's sign-in and folder-trust screen check
     /// (`Transport.checkAgentInputScreen`), asked before a Blocked send
     /// types into the Attach: tmux and herdr read some of those screens
@@ -262,6 +265,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         outbox: ComposerOutbox? = nil,
         holdingForLaunch: QueuedMessage.AgentIdentity? = nil,
+        isLaunchPending: @escaping @MainActor () -> Bool = { false },
         checkInputScreen: (@Sendable (String) async throws -> Void)? = nil,
         prompt: @escaping @Sendable (AgentPromptParams) async throws -> Agent
     ) {
@@ -275,6 +279,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         self.outbox = outbox
         self.holdingForLaunch = holdingForLaunch
         isHostReachable = holdingForLaunch == nil
+        self.isLaunchPending = isLaunchPending
         self.checkInputScreen = checkInputScreen
         delivery = .agentPrompt(prompt)
     }
@@ -296,6 +301,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         now = { .now }
         sleep = { try await Task.sleep(for: $0) }
         delivery = .paneInput(sendInput)
+        isLaunchPending = { false }
         checkInputScreen = nil
         outbox = nil
         holdingForLaunch = nil
@@ -1403,17 +1409,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         prompt: @Sendable (AgentPromptParams) async throws -> Agent
     ) async -> SendResult {
         if agentStatus == .blocked {
-            // A sign-in screen or folder-trust dialog the backend reads as
-            // Blocked is refused as `agent.prompt` refuses it. Any other
-            // failure of the check leaves the send to the Attach.
-            do {
-                try await checkInputScreen?(target)
-            } catch let error as AgentSignInRequiredError {
-                return fail(id, message: error.message)
-            } catch let error as AgentFolderTrustRequiredError {
-                return fail(id, message: error.message)
-            } catch {}
-            return await deliverThroughAttach(id, text: text)
+            return await deliverWhileBlocked(id, text: text)
         }
         let input = attachInput
         let generation = input?.liveGeneration
@@ -1437,7 +1433,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
                 return enqueue(id, afterFailure: true)
             }
             if Self.isAgentBlocked(error) {
-                return await deliverThroughAttach(id, text: text)
+                return await deliverWhileBlocked(id, text: text)
             }
             // The Transport still holds prompts to this launch because the
             // agent's TUI drops typed input (`AgentInputNotReadyError`):
@@ -1477,6 +1473,25 @@ final class AgentComposerStore: ComposerTrayLifecycle {
             }
             return fail(id, message: Self.message(for: error))
         }
+    }
+
+    /// Both a known Blocked status and an `agent_blocked` refusal must keep
+    /// startup questions out of Attach delivery. A screen refusal uses the
+    /// same failed-message state as the prompt path; a pending launch stays
+    /// local even when the screen check cannot tell what the question is.
+    /// Only an established Agent's approval may take the draft as input.
+    private func deliverWhileBlocked(_ id: Message.ID, text: String) async -> SendResult {
+        do {
+            try await checkInputScreen?(target)
+        } catch let error as AgentSignInRequiredError {
+            return fail(id, message: error.message)
+        } catch let error as AgentFolderTrustRequiredError {
+            return fail(id, message: error.message)
+        } catch {}
+        guard !isLaunchPending() else {
+            return fail(id, message: Self.launchQuestionMessage)
+        }
+        return await deliverThroughAttach(id, text: text)
     }
 
     /// Delivers one `agent.prompt` request, waiting out a fresh launch's

@@ -1,11 +1,12 @@
 //! Hermes: the marked `hooks:` block of config.yaml and what the allowlist
 //! needs to know about each command (agent-hooks.js).
 
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::js_date::iso_string;
-use crate::js_json::quote;
+use crate::js_json::{Json, parse, quote};
 use crate::jsx;
 
 use super::entries::{HERMES_ENTRIES, HOOK_TIMEOUT_SEC};
@@ -68,6 +69,255 @@ pub fn has_top_level_hooks(text: &str) -> bool {
             .strip_prefix("hooks")
             .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
     })
+}
+
+/// Recover only the block-style subset emitted for our hooks, including YAML
+/// writers' indentless lists and folded scalars. This is deliberately not
+/// a general YAML merge: unknown fields, flow syntax and foreign commands stay
+/// untouched. The returned byte span excludes surrounding keys and comments.
+pub fn unmarked_hermes_hooks(text: &str) -> Result<Option<Range<usize>>, String> {
+    let mut offset = 0;
+    let lines: Vec<(usize, &str)> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, line)
+        })
+        .collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, line))| has_top_level_hooks(line))
+        .map(|(at, _)| at)
+        .collect();
+    let Some(&start) = starts.first() else {
+        return Ok(None);
+    };
+    if starts.len() != 1 {
+        return Err("hooks handler 0 field hooks".into());
+    }
+    let mut end = start;
+    for (at, (_, line)) in lines.iter().enumerate().skip(start + 1) {
+        let content = line.trim();
+        if content.is_empty() || content.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            break;
+        }
+        end = at;
+    }
+    let content: Vec<&str> = lines[start..=end]
+        .iter()
+        .map(|(_, line)| line.trim_end())
+        .collect();
+    let header = content[0];
+    let header = match header.split_once('#') {
+        Some((key, _)) if key.ends_with(' ') || key.ends_with('\t') => key.trim_end(),
+        _ => header,
+    };
+    if header
+        .strip_suffix(':')
+        .is_none_or(|key| key.trim_end() != "hooks")
+    {
+        return Err("hooks handler 0 field hooks".into());
+    }
+    let mut event = None;
+    let mut handler_indent = None;
+    let mut handler_index = 0;
+    let mut commands = 0;
+    let mut foreign = Vec::new();
+    let mut remaining = content[1..].iter().peekable();
+    while let Some(line) = remaining.next() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if let Some(name) = trimmed.strip_suffix(':')
+            && !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && event.is_none_or(|(_, event_indent)| indent == event_indent)
+        {
+            if let Some((previous, _)) = event
+                && handler_indent.is_none()
+            {
+                foreign.push(format!("{previous} handler 0 field handlers"));
+            }
+            event = Some((name, indent));
+            handler_indent = None;
+            handler_index = 0;
+            continue;
+        }
+        let name = event.map_or("hooks", |(name, _)| name);
+        if trimmed == "-" || trimmed.starts_with("- ") {
+            handler_index += 1;
+        }
+        if let Some(value) = trimmed.strip_prefix("- command: ")
+            && event.is_some_and(|(_, event_indent)| indent >= event_indent)
+            && handler_indent.is_none_or(|previous| indent == previous)
+        {
+            handler_indent = Some(indent);
+            commands += 1;
+            let mut value = value.to_string();
+            while let Some(next) = remaining.peek() {
+                let continuation = next.trim_start();
+                let continuation_indent = next.len() - continuation.len();
+                // `command` starts two columns after the list item's dash.
+                // Plain and quoted YAML scalars fold these line breaks alike.
+                if continuation_indent <= indent + 2
+                    || continuation.is_empty()
+                    || continuation.starts_with('#')
+                    || yaml_key_or_list(continuation)
+                {
+                    break;
+                }
+                value.push(' ');
+                value.push_str(continuation);
+                remaining.next();
+            }
+            if !yaml_command(&value).is_some_and(|command| owned_hermes_command(&command)) {
+                foreign.push(format!("{name} handler {handler_index} field command"));
+            }
+        } else if let Some(timeout) = trimmed.strip_prefix("timeout: ")
+            && handler_indent == indent.checked_sub(2)
+            && timeout.parse::<u64>().is_ok()
+        {
+            // The only other field written by Waycar or a YAML rewrite.
+        } else {
+            foreign.push(format!(
+                "{name} handler {handler_index} field {}",
+                yaml_field(trimmed)
+            ));
+        }
+    }
+    if let Some((name, _)) = event
+        && handler_indent.is_none()
+    {
+        foreign.push(format!("{name} handler 0 field handlers"));
+    }
+    if commands == 0 && foreign.is_empty() {
+        foreign.push("hooks handler 0 field handlers".into());
+    }
+    if !foreign.is_empty() {
+        return Err(foreign.join("; "));
+    }
+    Ok(Some(lines[start].0..lines[end].0 + lines[end].1.len()))
+}
+
+/// Diagnostics may name fields, never their values or whole source lines.
+fn yaml_field(line: &str) -> &str {
+    let line = line.strip_prefix("- ").unwrap_or(line);
+    line.split_once(':')
+        .map(|(field, _)| field)
+        .filter(|field| {
+            !field.is_empty()
+                && field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .unwrap_or("unknown")
+}
+
+fn yaml_key_or_list(line: &str) -> bool {
+    line == "-"
+        || line.starts_with("- ")
+        || line.split_once(':').is_some_and(|(_, value)| {
+            value.is_empty() || value.starts_with(' ') || value.starts_with('\t')
+        })
+}
+
+/// JSON double quotes are a YAML subset; YAML single quotes double embedded
+/// quotes. Plain values need no unescaping; ownership checks reject other syntax.
+fn yaml_command(value: &str) -> Option<String> {
+    if value.starts_with('"') {
+        return match parse(value).ok()? {
+            Json::Str(command) => Some(command),
+            _ => None,
+        };
+    }
+    if let Some(quoted) = value.strip_prefix('\'') {
+        let inner = quoted.strip_suffix('\'')?;
+        let mut command = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\'' && chars.next() != Some('\'') {
+                return None;
+            }
+            command.push(c);
+        }
+        return Some(command);
+    }
+    Some(value.to_string())
+}
+
+fn owned_hermes_command(command: &str) -> bool {
+    let Some(words) = simple_shell_words(command) else {
+        return false;
+    };
+    match words.as_slice() {
+        [program, agent, status] => {
+            program.starts_with('/')
+                && program.ends_with("/bin/waycar-hook")
+                && *agent == "hermes"
+                && HERMES_ENTRIES
+                    .iter()
+                    .any(|(_, _, expected)| expected == status)
+        }
+        [program, subcommand, agent, event] => {
+            program.starts_with('/')
+                && program.ends_with("/bin/waycar")
+                && *subcommand == "hook-session"
+                && *agent == "hermes"
+                && HERMES_ENTRIES.iter().any(|(expected, _, status)| {
+                    *status == super::entries::SESSION && expected == event
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Ownership accepts only a simple invocation with real argument separators.
+/// A single-quoted word is literal, with only shell_quote's apostrophe escape
+/// allowed between quoted runs. Bare words cannot contain shell syntax.
+/// Do not use Hermes's permissive mtime tokenizer below to decide ownership.
+fn simple_shell_words(command: &str) -> Option<Vec<String>> {
+    let mut rest = command;
+    let mut words = Vec::new();
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            return Some(words);
+        }
+        let (word, tail) = if let Some(mut quoted) = rest.strip_prefix('\'') {
+            let mut word = String::new();
+            loop {
+                let end = quoted.find('\'')?;
+                word.push_str(&quoted[..end]);
+                if let Some(next) = quoted[end..].strip_prefix(r"'\''") {
+                    word.push('\'');
+                    quoted = next;
+                } else {
+                    break (word, &quoted[end + 1..]);
+                }
+            }
+        } else {
+            let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+            let word = &rest[..end];
+            if word.chars().any(|c| "'\"\\;&|$`<>(){}[]*?~#!".contains(c)) {
+                return None;
+            }
+            (word.to_string(), &rest[end..])
+        };
+        if word.chars().any(char::is_control)
+            || (!tail.is_empty() && !tail.starts_with([' ', '\t']))
+        {
+            return None;
+        }
+        words.push(word);
+        rest = tail;
+    }
 }
 
 /// The words of a shell command as Hermes reads them: `'quoted'` runs (with

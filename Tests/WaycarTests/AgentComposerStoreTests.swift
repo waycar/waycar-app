@@ -36,7 +36,7 @@ struct AgentComposerStoreTests {
             ])
 
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.acknowledged)])
         #expect(await transport.agentPromptParams.count == 1)
@@ -122,7 +122,7 @@ struct AgentComposerStoreTests {
 
         store.agentStatusDidChange(.done)
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.agentBusy)])
     }
@@ -182,7 +182,7 @@ struct AgentComposerStoreTests {
 
         store.agentStatusDidChange(.working)
         await promptGate.open()
-        await send.value
+        _ = await send.value
 
         #expect(store.messages.map(\.state) == [.delivered(.working)])
     }
@@ -210,7 +210,7 @@ struct AgentComposerStoreTests {
             await retryGate.entryCount == 1 && store.messages.first?.state == .sending
         }
         await retryGate.open()
-        await retry.value
+        _ = await retry.value
 
         #expect(store.messages.first?.text == "Please retry this")
         #expect(store.messages.first?.state == .delivered(.acknowledged))
@@ -830,6 +830,96 @@ struct AgentComposerStoreTests {
         #expect(result == .deliveredViaAttach)
         #expect(writes == [Data("n".utf8)])
         #expect(await transport.agentPromptParams.isEmpty)
+    }
+
+    /// A pending launch's Blocked is a startup question, even if the screen
+    /// check cannot read it. No draft bytes may answer it through Attach.
+    @Test func blockedPendingLaunchKeepsTheDraftOutOfTheAttach() async throws {
+        let agent = Agent(AgentInfo(
+            agentStatus: .blocked, focused: false, paneID: "w1:p1", revision: 1,
+            tabID: "w1:t1", terminalID: "term-1", workspaceID: "w1",
+            agent: "claude", launchPending: true))
+        let transport = ScriptedTransport()
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: agent.status,
+            isLaunchPending: { agent.launchPending },
+            checkInputScreen: { _ in throw TransportError.timedOut }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "yes, start with the tests")
+
+        #expect(await store.send() == .failed)
+
+        let message = try #require(store.messages.first)
+        #expect(message.state == .failed(
+            "The Agent is asking a question. Answer it in the terminal, then send again."))
+        #expect(message.text == "yes, start with the tests")
+        #expect(writes.isEmpty)
+        #expect(await transport.agentPromptParams.isEmpty)
+        store.withdrawToDraft(message.id)
+        #expect(store.draft == "yes, start with the tests")
+    }
+
+    /// The Composer reads the current launch flag, not the one it opened
+    /// with: once the launch clears, a Blocked approval takes input again.
+    @Test func aClearedLaunchLetsABlockedApprovalUseTheAttach() async throws {
+        let transport = ScriptedTransport()
+        let launch = ComposerLaunchState()
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", initialStatus: .blocked,
+            isLaunchPending: { launch.isPending }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "n")
+        #expect(await store.send() == .failed)
+        #expect(writes.isEmpty)
+        let message = try #require(store.messages.first)
+
+        launch.isPending = false
+
+        #expect(await store.retry(message.id) == .deliveredViaAttach)
+        #expect(store.messages.first?.state == .delivered(.acknowledged))
+        #expect(writes == [Data("n".utf8)])
+        #expect(await transport.agentPromptParams.isEmpty)
+    }
+
+    /// A stale status can miss the question until herdr refuses the prompt.
+    /// The launch flag still keeps that refusal from falling back to Attach.
+    @Test func agentBlockedPendingLaunchKeepsTheDraftOutOfTheAttach() async throws {
+        let transport = ScriptedTransport()
+        await transport.setAgentPromptFailure(
+            HerdrAPIError(code: "agent_blocked", message: "agent is blocked"))
+        var writes: [Data] = []
+        let input = TerminalInputController()
+        _ = input.beginSession { writes.append($0) }
+        let store = AgentComposerStore(
+            target: "w1:p1", isLaunchPending: { true }
+        ) { params in
+            try await transport.promptAgent(params)
+        }
+        store.bindAttachInput(input)
+        store.replaceDraft(with: "no, explain it first")
+
+        #expect(await store.send() == .failed)
+
+        let message = try #require(store.messages.first)
+        #expect(message.state == .failed(
+            "The Agent is asking a question. Answer it in the terminal, then send again."))
+        #expect(message.text == "no, explain it first")
+        #expect(writes.isEmpty)
+        #expect(await transport.agentPromptParams.count == 1)
+        store.withdrawToDraft(message.id)
+        #expect(store.draft == "no, explain it first")
     }
 
     @Test func reconnectStatusUpdatesDoNotTouchTheLocalDraft() async throws {
@@ -2130,6 +2220,12 @@ private actor LeaveStageCounter {
     }
 }
 
+/// Mutable launch metadata read by a composer's main-actor query.
+@MainActor
+private final class ComposerLaunchState {
+    var isPending = true
+}
+
 /// Turns a composer's live status Blocked from inside its prompt closure.
 @MainActor
 private final class ComposerStatusFlip {
@@ -2201,7 +2297,12 @@ struct AgentComposerSendButtonTests {
             .environment(\.colorScheme, colorScheme))
         renderer.proposedSize = ProposedViewSize(width: bounds.width, height: bounds.height)
         renderer.scale = 1
-        return try #require(renderer.uiImage)
+        var image: UIImage?
+        try await waitUntil("the send button should produce an image") {
+            image = renderer.uiImage
+            return image != nil
+        }
+        return try #require(image)
     }
 
     private static func luminanceRange(in image: UIImage, unitRect: CGRect) -> Double? {

@@ -2353,6 +2353,62 @@ struct ConsoleStoreTests {
         #expect(store.indexAgents(holding: nil).first { $0.id == newID }?.agent.status == .done)
     }
 
+    @Test func moveAgentToNewWorkspaceSendsItsNameAndRekeysItsPinAndUnreadMark() async throws {
+        // Move to Workspace › New Workspace…: one `pane.move` to a new
+        // Workspace carries the typed name, and the moved Agent's pin and
+        // unread mark follow the pane id the reply names.
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(
+                agents: [
+                    .fixture(paneID: "w1:p1", status: .idle),
+                    .fixture(paneID: "w1:p2", status: .idle),
+                ],
+                workspaces: [.fixture(workspaceID: "w1", label: "Proj")]))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("both agents should arrive") { store.agents.count == 2 }
+        try await waitForInitialConsoleSync(
+            store, transport: transport, hostID: host.id, backend: .herdr)
+        store.togglePin(hostID: host.id, paneID: "w1:p1")
+        let movedID = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        let newID = ConsoleAgent.ID(hostID: host.id, paneID: "wnew:moved")
+        let victim = try #require(store.agents.first { $0.id == movedID })
+        store.markUnread(victim)
+        // The next snapshot already shows the moved pane in its new Workspace.
+        await transport.setSnapshot(
+            .fixture(
+                agents: [
+                    .fixture(paneID: "w1:p2", status: .idle),
+                    .fixture(paneID: "wnew:moved", status: .idle, workspaceID: "wnew"),
+                ],
+                workspaces: [
+                    .fixture(workspaceID: "w1", label: "Proj"),
+                    .fixture(workspaceID: "wnew", label: "Review"),
+                ]))
+
+        let response = try await store.moveAgentToNewWorkspace(
+            victim, label: "Review", on: host.id)
+
+        #expect(
+            await transport.paneMoves
+                == [PaneMoveParams(
+                    destination: .newWorkspace(PaneMoveDestinationNewWorkspace(label: "Review")),
+                    paneID: "w1:p1")])
+        #expect(response.moveResult.pane.paneID == "wnew:moved")
+        #expect(!store.pins.isPinned(hostID: host.id, paneID: "w1:p1"))
+        #expect(store.pins.isPinned(hostID: host.id, paneID: "wnew:moved"))
+        #expect(!store.unread.isMarkedUnread(movedID))
+        #expect(store.unread.isMarkedUnread(newID))
+        try await waitUntil("the resync should show the moved agent in its new Workspace") {
+            store.agents.contains { $0.id == newID }
+                && store.workspacesByHost[host.id]?.contains { $0.id == "wnew" } == true
+        }
+        #expect(store.unread.isMarkedUnread(newID))
+    }
+
     @Test func aSnapshotLandingMidMoveKeepsTheMovedAgentsUnreadMark() async throws {
         // herdr moves the pane before its `pane.move` reply names the new
         // id: a resync landing in between no longer lists the old pane and

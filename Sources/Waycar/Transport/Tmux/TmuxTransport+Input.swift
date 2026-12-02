@@ -414,18 +414,22 @@ extension TmuxTransport {
     /// snapshot detected in `target`.
     func checkAgentInputScreen(target: String) async throws {
         let pane = try Self.rawPane(target)
-        try await refuseInputScreen(pane, kind: agent(forPane: pane).kind)
+        try await refuseInputScreen(pane, kind: agent(forPane: pane).kind, checkingBlockedInput: true)
     }
 
     /// Fails `AgentSignInRequiredError` while `pane` shows `kind`'s sign-in
     /// screen, `AgentFolderTrustRequiredError` while it shows its
     /// folder-trust dialog; reads nothing for a kind with neither.
-    private func refuseInputScreen(_ pane: String, kind: String) async throws {
+    private func refuseInputScreen(
+        _ pane: String, kind: String, checkingBlockedInput: Bool = false
+    ) async throws {
         let readiness = AgentScreen.readiness(kind: kind)
+        let checksTrust = checkingBlockedInput
+            ? AgentScreen.hasTrustDialog(kind: kind) : readiness.hasTrustDialog
         if readiness.hasSignInScreen, try await signInIsOnScreen(pane, kind: kind) {
             throw AgentSignInRequiredError(kind: kind, target: TmuxID.app(pane))
         }
-        if readiness.hasTrustDialog, try await trustDialogIsOnScreen(pane, kind: kind) {
+        if checksTrust, try await trustDialogIsOnScreen(pane, kind: kind) {
             throw AgentFolderTrustRequiredError(kind: kind, target: TmuxID.app(pane))
         }
     }

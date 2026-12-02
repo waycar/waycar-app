@@ -69,6 +69,7 @@ struct RenameStoreTests {
         #expect(store.validationMessage == nil)
         #expect(store.canSubmit)
         #expect(store.clearHint == nil)
+        #expect(store.confirmTitle == "Save")
     }
 
     @Test func emptyWorkspaceLabelCannotSubmit() async {
@@ -81,6 +82,36 @@ struct RenameStoreTests {
         await store.submit()
 
         #expect(store.state == .editing)
+    }
+
+    // MARK: New Workspace (Move to Workspace › New Workspace…)
+
+    @Test func newWorkspaceSendsTheTrimmedNameOrNoneForTheFolderDefault() async {
+        let recorder = RenameRecorder()
+        let named = RenameStore.newWorkspace(folderName: "api") { recorder.record($0) }
+        #expect(named.input.isEmpty)
+        #expect(named.confirmTitle == "Move")
+        #expect(named.clearHint == "Leave it empty to use the folder name, api.")
+        named.input = " Review "
+        await named.submit()
+
+        let unnamed = RenameStore.newWorkspace(folderName: "api") { recorder.record($0) }
+        #expect(unnamed.canSubmit)
+        await unnamed.submit()
+
+        #expect(named.state == .renamed)
+        #expect(unnamed.state == .renamed)
+        #expect(recorder.values == ["Review", nil])
+    }
+
+    @Test func newWorkspaceFailureReadsLikeTheMenusOwnMoves() async {
+        let error = HerdrAPIError(code: "pane_not_found", message: "no pane w1:p1")
+        let store = RenameStore.newWorkspace(folderName: "") { _ in throw error }
+        #expect(store.clearHint == "Leave it empty to use the folder name.")
+
+        await store.submit()
+
+        #expect(store.state == .failed(ConsoleStore.failureMessage(for: error)))
     }
 
     // MARK: Submission

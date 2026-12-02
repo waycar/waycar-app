@@ -155,6 +155,31 @@ struct SessionDriverE2ETests {
         }
     }
 
+    @Test(
+        "a response-line request completed by error drain announces its write once",
+        arguments: [SSHError.cancelled, .timedOut])
+    func responseLineDrainAnnouncesCompletedWrite(error: SSHError) async throws {
+        try await exerciseResponseLineWriteDrain(
+            error: error,
+            requestBytes: 32_700,
+            abandons: false,
+            expectedAnnouncements: 1)
+    }
+
+    @Test(
+        "an incomplete or abandoned response-line request never announces its write",
+        arguments: [SSHError.cancelled, .timedOut], [false, true])
+    func responseLineDrainDoesNotAnnounceUnsentWrite(
+        error: SSHError,
+        abandons: Bool
+    ) async throws {
+        try await exerciseResponseLineWriteDrain(
+            error: error,
+            requestBytes: abandons ? 32_700 : 64 * 1_024,
+            abandons: abandons,
+            expectedAnnouncements: 0)
+    }
+
     @Test("remote transport loss reclaims every owned native resource")
     func remoteTransportLossReclaimsResources() async throws {
         let environment = try #require(SessionDriverTestEnvironment.current)
@@ -2139,6 +2164,76 @@ struct SessionDriverE2ETests {
         return connection
     }
 
+    private func exerciseResponseLineWriteDrain(
+        error: SSHError,
+        requestBytes: Int,
+        abandons: Bool,
+        expectedAnnouncements: Int
+    ) async throws {
+        let environment = try #require(SessionDriverTestEnvironment.current)
+        let proxy = try #require(WeakNetworkProxyFixture.current)
+        let socketPath = try #require(SessionDriverTestEnvironment.streamLocalSocketPath)
+        try await withDegradedLink(proxy) {
+            let connection = try await connectThroughProxy(
+                environment: environment,
+                proxy: proxy)
+            try await connection.shrinkSendBufferForTesting(bytes: 2_048)
+            let park = SessionWaitHold()
+            let announcements = RequestWriteAnnouncements()
+            await connection.holdNextOutboundWriteParkForTesting {
+                await park.waitUntilReleased()
+            }
+            // libssh2 writes at most 32,700 payload bytes in one call. The
+            // smaller request fits entirely in its pending packet; the larger
+            // one cannot be completed by draining just that owning call.
+            var request = Data(#"{"id":"drain","method":"ping","padding":""#.utf8)
+            let suffix = Data("\"}\n".utf8)
+            request.append(Data(repeating: 0x61, count: requestBytes - request.count - suffix.count))
+            request.append(suffix)
+            let payload = request
+            let exchange = Task {
+                try await connection.exchangeStreamLocal(
+                    socketPath: socketPath,
+                    request: payload,
+                    timeout: .sshdBudget(15),
+                    onRequestWritten: { await announcements.record() })
+            }
+            do {
+                try await requireEventually("the request write should own an outbound packet") {
+                    await park.hasEntered
+                }
+                #expect(await announcements.count == 0)
+                if abandons {
+                    // Exercise the local-sink abandonment path: its native
+                    // write can report success without sending to the Host.
+                    await connection.holdNextOwnedDrainForTesting { throw error }
+                }
+                if error == .cancelled {
+                    exchange.cancel()
+                } else {
+                    // Expire the wait deterministically, after the request
+                    // owns its packet, without racing a wall-clock deadline.
+                    await connection.holdNextSessionWaitForTesting { throw error }
+                }
+                await park.release()
+                await #expect(throws: error) { _ = try await exchange.value }
+                #expect(await announcements.count == expectedAnnouncements)
+                if abandons {
+                    #expect(await connection.isConnected == false)
+                } else if expectedAnnouncements == 1 {
+                    #expect(await connection.isConnected)
+                }
+                try await connection.close(timeout: .sshdBudget(2))
+            } catch {
+                exchange.cancel()
+                await park.release()
+                _ = try? await exchange.value
+                try? await connection.close(timeout: .sshdBudget(2))
+                throw error
+            }
+        }
+    }
+
     private struct OwnedWriteGates: Sendable {
         let park: SessionWaitHold
         let wait: SessionWaitHold
@@ -2982,6 +3077,12 @@ actor SessionWaitHold {
         waiters.removeAll()
         for waiter in resumed { waiter.resume() }
     }
+}
+
+private actor RequestWriteAnnouncements {
+    private(set) var count = 0
+
+    func record() { count += 1 }
 }
 
 private actor SSHErrorCompletionProbe {

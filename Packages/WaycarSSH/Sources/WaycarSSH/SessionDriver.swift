@@ -5207,15 +5207,22 @@ actor SessionDriver {
 
         try await beforeRequestWrite?()
 
-        func drainOwnedSends(requestOffset: Int) async {
+        func drainOwnedSends(requestOffset: Int) async -> Bool {
+            var drainedRequestOffset = requestOffset
             await finishOwnedSendIfNeeded(owner: writeOwner) {
-                writeChannelOnce(identity: identity, data: request, offset: requestOffset)
+                guard let channel = try? resolveChannel(identity) else { return nil }
+                let written = writeChannel(channel, data: request, offset: requestOffset)
+                if written > 0 { drainedRequestOffset += written }
+                return written >= 0 ? 0 : Int32(clamping: written)
             }
             await finishOwnedSendIfNeeded(owner: readOwner) {
                 guard let channel = try? resolveChannel(identity) else { return nil }
                 var scratch = [UInt8](repeating: 0, count: 16 * 1024)
                 return readOnce(channel: channel, stream: 0, buffer: &scratch)
             }
+            // Abandonment can finish a native write against a local sink, not
+            // the Host. Only a live session's completed request reached the wire.
+            return valid && drainedRequestOffset == request.count
         }
 
         while true {
@@ -5293,18 +5300,29 @@ actor SessionDriver {
                     await acquireOperation()
                 } else {
                     releaseOperation()
+                    #if DEBUG
+                    if transportSendOwner == writeOwner {
+                        await holdOutboundWriteParkForTestingIfNeeded()
+                    }
+                    #endif
                     do {
                         try await awaitSessionProgress(plan, until: deadline)
                     } catch {
                         let drainRequestOffset = requestOffset
                         await acquireOperation()
-                        await drainOwnedSends(requestOffset: drainRequestOffset)
+                        if await drainOwnedSends(requestOffset: drainRequestOffset), !didAnnounceWrite {
+                            didAnnounceWrite = true
+                            await onRequestWritten?()
+                        }
                         throw error
                     }
                     await acquireOperation()
                 }
             } catch {
-                await drainOwnedSends(requestOffset: requestOffset)
+                if await drainOwnedSends(requestOffset: requestOffset), !didAnnounceWrite {
+                    didAnnounceWrite = true
+                    await onRequestWritten?()
+                }
                 throw error
             }
         }

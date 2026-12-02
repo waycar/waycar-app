@@ -120,8 +120,8 @@ struct ScrollJumpAvailability: Equatable, Sendable {
 /// ``ScrollJumpRun/linger`` after the last scroll. While the message-jump
 /// tab shows, it stays under that tab's
 /// lowest dock (the tab never docks inside the band), sliding lower on a
-/// short terminal and hiding when there is no room; over mosh that tab
-/// never shows, so only the terminal's height limits it. Pure so
+/// short terminal and hiding when there is no room. Without a visible
+/// message-jump tab, only the terminal's height limits it. Pure so
 /// short-terminal placement is testable without a device.
 /// `refs #58`, `refs #94`.
 @MainActor

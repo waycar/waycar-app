@@ -209,6 +209,32 @@ struct ChatMediaFetchTests {
             "a path's bytes never enter the device cache")
     }
 
+    /// Core: the loader appends a sniffed .png to a source with a different
+    /// known type, but that rename must not erase the original type claim.
+    /// Missing and unknown extensions make no claim and use the bytes alone.
+    @Test(arguments: [("/a.tiff", false), ("/a.unknownextension", true), ("/a", true)])
+    func originalTypeClaimSurvivesTheLoadersRename(path: String, acceptsImage: Bool) async throws {
+        let (defaults, cleanup) = try makeDefaults()
+        defer { cleanup() }
+        let (directory, removeDirectory) = makeCacheDirectory()
+        defer { removeDirectory() }
+        let data = try ImageThumbnailTests.formatData(.png)
+        let transport = ScriptedTransport(snapshot: .fixture(agents: [.fixture(paneID: "w1:p1")]))
+        await transport.setPreviewFileResponder { _, _ in data }
+        let (store, agent) = try await connectedStore(transport, defaults: defaults, cacheDirectory: directory)
+        defer { store.setHosts([]) }
+        let attachment = ChatMedia(id: path, kind: .image, mime: nil, source: .hostFile(path: path))
+
+        let file = try await store.chatMediaFile(for: attachment, agent: agent)
+        #expect(file.lastPathComponent == (path as NSString).lastPathComponent + ".png")
+        let probe = ImageThumbnailTests.DecodeProbe()
+        let thumbnail = await ImageThumbnail.make(
+            for: file, media: attachment, maxPixelSize: 8, decode: probe.decode)
+
+        #expect((thumbnail != nil) == acceptsImage)
+        #expect(probe.calls == (acceptsImage ? 1 : 0))
+    }
+
     @Test func theCopysNameIsTheHostNameThatFitsTheFileSystem() {
         #expect(ConsoleStore.displayName(forRemotePath: "/tmp/ad-02.PNG", pathExtension: "png") == "ad-02.PNG")
         #expect(ConsoleStore.displayName(forRemotePath: "/tmp/notes.md", pathExtension: "txt") == "notes.md.txt")
