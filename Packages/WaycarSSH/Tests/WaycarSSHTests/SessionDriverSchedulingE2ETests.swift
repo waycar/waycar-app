@@ -304,6 +304,66 @@ extension SessionDriverE2ETests {
         try await target.close(timeout: .sshdBudget(2))
     }
 
+    @Test("a Jump Host connect shares one deadline across forwarding open and handshake")
+    func jumpHostConnectSharesOneDeadlineAcrossOpenAndHandshake() async throws {
+        let environment = try #require(SessionDriverTestEnvironment.current)
+        let listener = try silentJumpTarget()
+        defer { Darwin.close(listener.descriptor) }
+        var accepted: Int32 = -1
+        defer { if accepted >= 0 { Darwin.close(accepted) } }
+        let jump = try await environment.connect()
+        let held = SessionWaitHold()
+        await jump.holdNextChannelOpenSlotForTesting {
+            #expect(
+                SSHDiagnosticOperation.current?.context
+                    == "direct-tcpip open to 127.0.0.1:\(listener.endpoint.port)")
+            await held.waitUntilReleased()
+        }
+        let timeout = Duration.sshdBudget(8)
+        let holdDuration = Duration.sshdBudget(6)
+        let connecting = Task {
+            let started = ContinuousClock.now
+            await #expect(throws: SSHError.timedOut) {
+                _ = try await jump.connectThrough(to: listener.endpoint, timeout: timeout)
+            }
+            return started.duration(to: .now)
+        }
+        do {
+            // This hook is in claimChannelOpenSlot, before the native open;
+            // openDirectTCPIP reaches it through openChannel too.
+            try await requireEventually("the forwarding open should reach the held slot") {
+                await held.hasEntered
+            }
+            let beforeRelease = Darwin.accept(listener.descriptor, nil, nil)
+            let acceptError = errno
+            if beforeRelease >= 0 { Darwin.close(beforeRelease) }
+            #expect(beforeRelease == -1)
+            #expect(acceptError == EWOULDBLOCK)
+            // Deliberately spend most of the caller's budget in the open,
+            // rather than sleeping to guess when a handshake has started.
+            try await Task.sleep(for: holdDuration)
+            await held.release()
+            try await requireEventually("the forwarding open should reach the silent target") {
+                accepted = Darwin.accept(listener.descriptor, nil, nil)
+                return accepted >= 0
+            }
+            // The accepted socket stays open but never sends an SSH banner.
+            let elapsed = await connecting.value
+            #expect(elapsed >= holdDuration)
+            // New: about 8 units, plus cleanup/scheduling margin. Old: at
+            // least 6 + 8 units. The fixture scales all three on loaded Macs.
+            #expect(elapsed < timeout + .sshdBudget(2))
+            #expect(!(await jump.isConnected))
+        } catch {
+            await held.release()
+            connecting.cancel()
+            _ = await connecting.value
+            try? await jump.close(timeout: .sshdBudget(2))
+            throw error
+        }
+        try await jump.close(timeout: .sshdBudget(2))
+    }
+
     /// Parks the operation `open` starts at its first session wait in diagnostic
     /// step `step`, proves a PTY round trip on another channel completes
     /// meanwhile, then lets `open` finish.
@@ -406,6 +466,44 @@ extension SessionDriverE2ETests {
         #expect(await connection.isConnected)
         try await connection.close(timeout: .sshdBudget(2))
         return true
+    }
+}
+
+/// One nonblocking loopback listener. The test accepts the forwarded socket
+/// itself and holds it without sending a banner until connectThrough ends.
+private func silentJumpTarget() throws -> (descriptor: Int32, endpoint: SSHEndpoint) {
+    let listener = socket(AF_INET, SOCK_STREAM, 0)
+    guard listener >= 0 else { throw SSHError.connectionFailed }
+    do {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(listener, 1) == 0 else {
+            throw SSHError.connectionFailed
+        }
+        let flags = fcntl(listener, F_GETFL, 0)
+        guard flags >= 0, fcntl(listener, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw SSHError.connectionFailed
+        }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(listener, $0, &length)
+            }
+        }
+        guard named == 0 else { throw SSHError.connectionFailed }
+        return (
+            listener,
+            SSHEndpoint(host: "127.0.0.1", port: UInt16(bigEndian: address.sin_port)))
+    } catch {
+        Darwin.close(listener)
+        throw error
     }
 }
 
