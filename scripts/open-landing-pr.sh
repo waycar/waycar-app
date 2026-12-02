@@ -3,7 +3,7 @@
 # Open, and with --merge finish, the pull request for work the lander landed:
 #
 #   scripts/open-landing-pr.sh --id <id> --title <title> --body-file <file> [--merge]
-#       [--dry-run] [--deadline 3h] [--poll 30] [--settle 60] [--repo OWNER/NAME] [--remote NAME]
+#       [--dry-run] [--deadline 3h] [--poll 30] [--repo OWNER/NAME] [--remote NAME]
 #
 # @ultimate runs it in the host checkout after a landing (Ultimate lane in
 # docs/agents/engineering-workflow.md). Everything local `main` has that
@@ -15,11 +15,11 @@
 # 2. It pushes local `main` to `land/<id>`, a plain push through the pre-push
 #    hook's leak guard, and opens the pull request against `main`, or updates
 #    the open one for this id.
-# 3. With --merge it waits until every check of that head has passed, and
-#    stayed passed for --settle seconds, and the Waycar review of that head
-#    qualified it as a landing PR with no P0 or P1 finding. Then it merges
-#    with a merge commit pinned to that head, deletes the branch and
-#    fast-forwards local `main`.
+# 3. With --merge it waits until every workflow the PR's files start has a
+#    run (scripts/landing-workflows.py), every check of that head has passed,
+#    and the Waycar review of that head qualified it as a landing PR with no
+#    P0 or P1 finding. Then it merges with a merge commit pinned to that
+#    head, deletes the branch and fast-forwards local `main`.
 #
 # Run it again with the same --id to resume, or to update the PR after a fix
 # landed. It stops loudly and leaves the PR open when the head moves, a check
@@ -44,7 +44,6 @@ merge=0
 dry_run=0
 deadline=3h
 poll=30
-settle=60
 review_bot='waycar-review[bot]'
 ops=${WAYCAR_OPS:-$HOME/src/waycar-ops}
 
@@ -77,7 +76,6 @@ while [ $# -gt 0 ]; do
         --dry-run) dry_run=1; shift ;;
         --deadline) deadline=${2:?}; shift 2 ;;
         --poll) poll=${2:?}; shift 2 ;;
-        --settle) settle=${2:?}; shift 2 ;;
         --repo) repo=${2:?}; shift 2 ;;
         --remote) remote=${2:?}; shift 2 ;;
         -h|--help) usage ;;
@@ -88,7 +86,7 @@ done
 [ -n "$title" ] && [ "${#title}" -le 200 ] && [[ $title != *$'\n'* ]] || { echo "open-landing-pr: --title must be one line of at most 200 characters" >&2; usage; }
 [ -s "$body_file" ] || { echo "open-landing-pr: --body-file must name a non-empty file" >&2; usage; }
 deadline=$(seconds "$deadline")
-[[ $deadline =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ && $settle =~ ^[0-9]+$ ]] || usage
+[[ $deadline =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ ]] || usage
 
 branch=land/$id
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/open-landing-pr.XXXXXX")
@@ -271,12 +269,15 @@ if [ "$merge" = 0 ]; then
     exit 0
 fi
 
-# Waits for every check run, commit status and workflow run of the head, and
-# for the Waycar review of that head; then for all of it to stay green for
-# --settle seconds, so a workflow run GitHub registers late is not missed.
+changed=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)') ||
+    die "could not read PR #$pr's files"
+expected=$(printf '%s\n' "$changed" | python3 "$here/landing-workflows.py" "$head") || die "could not read the workflows at ${head:0:7}"
+
+# Waits for a run of every workflow the PR starts (one GitHub registers late
+# is waited for, not missed), for every check run, commit status and
+# workflow run of the head to pass, and for the Waycar review of that head.
 started=$(date +%s)
 last=
-green_since=
 while :; do
     found=$(gh pr view "$pr" --repo "$repo" --json state,headRefOid,isDraft,mergeable,baseRefName \
         --jq '[.state, .headRefOid, .isDraft, .mergeable, .baseRefName] | @tsv') || die "could not read PR #$pr"
@@ -299,9 +300,12 @@ while :; do
         --jq '.statuses[] | [.context, "status", .state] | @tsv') || die "could not read the statuses"
     # This branch's PR runs, including ones queued before they have a job.
     runs=$(gh api --paginate "repos/$repo/actions/runs?head_sha=$head&per_page=100" \
-        --jq ".workflow_runs[] | select(.event == \"pull_request\" and .head_branch == \"$branch\") | [.name, .status, (.conclusion // \"\")] | @tsv") ||
+        --jq ".workflow_runs[] | select(.event == \"pull_request\" and .head_branch == \"$branch\") | [.name, .status, (.conclusion // \"\"), .path] | @tsv") ||
         die "could not read the workflow runs"
-    while IFS=$'\t' read -r name status conclusion; do
+    while IFS= read -r workflow; do
+        [ -z "$workflow" ] || cut -f4 <<<"$runs" | grep -qxF "$workflow" || pending+=("$workflow (not started)")
+    done <<<"$expected"
+    while IFS=$'\t' read -r name status conclusion _; do
         [ -n "$name" ] || continue
         if [ "$status" = status ]; then
             case $conclusion in
@@ -339,16 +343,7 @@ while :; do
         die "the Waycar review found $p0 P0 and $p1 P1 on ${head:0:7}: fix them on a new landing, then run this again. $review_url"
     fi
 
-    if [ "${#pending[@]}" = 0 ]; then
-        if [ -z "$green_since" ]; then
-            green_since=$(date +%s)
-            [ "$settle" = 0 ] || say "all green; checking again in ${settle}s"
-        fi
-        [ "$(($(date +%s) - green_since))" -lt "$settle" ] || break
-        sleep "$poll"
-        continue
-    fi
-    green_since=
+    [ "${#pending[@]}" -gt 0 ] || break
     if [ "$(($(date +%s) - started))" -ge "$deadline" ]; then
         say "deadline passed; still waiting for: $(printf '%s, ' "${pending[@]}" | sed 's/, $//'). Run this again to keep waiting"
         exit 3
@@ -359,8 +354,6 @@ while :; do
     sleep "$poll"
 done
 
-changed=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)') ||
-    die "could not read PR #$pr's files"
 if grep -q '^\.github/' <<<"$changed"; then
     die "PR #$pr passed every check and the review, but it changes .github/: read the workflow change, merge it by hand (gh pr merge $pr --repo $repo --merge --match-head-commit $head), then run this again with --id $id to clean up"
 fi

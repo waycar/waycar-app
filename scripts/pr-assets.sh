@@ -113,7 +113,8 @@ fi
 parent=
 at=$(git ls-remote "$remote" "refs/heads/$branch" | awk -v ref="refs/heads/$branch" '$2 == ref { print $1 }')
 if [ -n "$at" ]; then
-    git cat-file -e "$at^{commit}" 2>/dev/null || git fetch --quiet --no-write-fetch-head "$remote" "refs/heads/$branch"
+    # Objects only: no remote-tracking ref may point into a dry run's scratch store.
+    git cat-file -e "$at^{commit}" 2>/dev/null || git fetch --quiet --no-write-fetch-head --refmap= "$remote" "refs/heads/$branch"
     parent=$at
 fi
 export GIT_INDEX_FILE="$tmp/index"

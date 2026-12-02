@@ -17,8 +17,11 @@
 - **Broke:** the first cut trusted too little to be absent: a workflow run
   GitHub registers late, a retargeted base, an oversized PR's review-less
   marker and image file names all slipped past it. The reviewer caught
-  each; the merge now waits for the checks to stay green, rechecks the base
-  and verdict, and scans the names its URLs show.
+  each; the merge now waits for a run of every workflow the PR's files
+  start, rechecks the base and verdict, and scans the names its URLs show.
+- **Worked:** `scripts/landing-workflows.py` reads the path filters without
+  a YAML library; it named exactly the workflows GitHub ran on four real
+  PRs (Dependabot #20, #22, #24, #25) before the script trusted it.
 - **Watch out:** the leak guard's scanners read file names and readable
   bytes only. A screenshot's pixels pass any text a demo fixture did not
   replace, so a person looks at each image before it is uploaded.

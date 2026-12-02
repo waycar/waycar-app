@@ -117,11 +117,6 @@ elif cmd[0] == "api":
             git("update-ref", f"refs/heads/{pr['headRefName']}", moved)
         if flag("reset_main"):  # someone resets local main while it waits
             git("reset", "-q", "--hard", "HEAD~1", cwd=WORK)
-        late = load("late_check", 0)
-        if late > 0:  # a check GitHub registers after the rest went green
-            save("late_check", late - 1)
-            if late == 1:
-                save("checks.json", load("checks.json", []) + [{"name": "Late check", "status": "completed", "conclusion": "failure"}])
         polls = load("pending_polls", 0)
         if polls > 0:
             save("pending_polls", polls - 1)
@@ -131,7 +126,10 @@ elif cmd[0] == "api":
     elif re.match(r"repos/[^/]+/[^/]+/commits/[0-9a-f]+/status(\?|$)", path):
         emit({"statuses": load("statuses.json", [])})
     elif re.match(r"repos/[^/]+/[^/]+/actions/runs", path):
-        emit({"workflow_runs": load("runs.json", [])})
+        sha = re.search(r"head_sha=([0-9a-f]+)", path).group(1)
+        mine = sorted((p for p in prs if p["headRefOid"] == sha), key=lambda p: p["state"] != "OPEN")
+        branch = mine[0]["headRefName"] if mine else "none"
+        emit({"workflow_runs": json.loads(json.dumps(load("runs.json", [])).replace("__BRANCH__", branch))})
     elif m := re.match(r"repos/[^/]+/[^/]+/issues/(\d+)/comments", path):
         pr = find(m.group(1))
         text = json.dumps(load("comments.json", [])).replace("__PR__", str(pr["number"])).replace("__SHA__", pr["headRefOid"])
@@ -165,7 +163,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do echo "\$local_sha \$
 SH
 chmod +x .git/hooks/pre-push
 echo base >README.md
-git add README.md
+mkdir -p .github/workflows
+printf 'name: Scan\non:\n  pull_request:\n  push:\n    branches: [main]\n' >.github/workflows/scan.yml
+printf 'name: CI\non:\n  pull_request:\n    paths:\n      - Sources/**\n' >.github/workflows/ci.yml
+git add README.md .github
 git commit -q -m base
 git push -q origin main
 
@@ -181,13 +182,13 @@ land() { git commit -q --allow-empty -m "${1:-a landing}"; git rev-parse HEAD; }
 # Runs the script; its status lands in $status, its stderr in $T/err.
 run() {
     status=0
-    "$scripts/open-landing-pr.sh" --title "fix: a change" --body-file "$body" --poll 0 --settle 0 "$@" >"$T/out" 2>"$T/err" || status=$?
+    "$scripts/open-landing-pr.sh" --title "fix: a change" --body-file "$body" --poll 0 --deadline 60 "$@" >"$T/out" 2>"$T/err" || status=$?
 }
 origin_tip() { git -C "$ORIGIN" rev-parse --verify -q "refs/heads/$1" || true; }
 pr_field() { jq -r ".[] | select(.number == $1) | .$2" "$FAKE/prs.json"; }
 green() {
     echo '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"success"},{"name":"Deploy","status":"completed","conclusion":"skipped"}]' >"$FAKE/checks.json"
-    echo '[{"name":"CI","event":"pull_request","status":"completed","conclusion":"success"}]' >"$FAKE/runs.json"
+    echo '[{"name":"Scan","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"__BRANCH__","status":"completed","conclusion":"success"}]' >"$FAKE/runs.json"
 }
 review() { # verdict p0 p1 route
     printf '[{"user":{"login":"someone","type":"User"},"html_url":"u0","body":"<!-- waycar-review-state:ready pr=__PR__ sha=__SHA__ v=2 p0=0 p1=0 route=landing -->"},{"user":{"login":"waycar-review[bot]","type":"Bot"},"html_url":"https://github.com/r/pull/__PR__#c","body":"### Waycar review\\n<!-- waycar-review-state:%s pr=__PR__ sha=__SHA__ v=2 p0=%s p1=%s route=%s -->"}]' "$@" >"$FAKE/comments.json"
@@ -250,10 +251,9 @@ open(sys.argv[1], "wb").write(png)
 PY
 printf '## Why\n\nA reason.\n\n## Screenshots\n\n![Console](shot.png)\n' >"$T/shot.md"
 review ready 0 0 landing
-"$scripts/open-landing-pr.sh" --id 102 --title "feat: a screen" --body-file "$T/shot.md" --merge --poll 0 --settle 1 >"$T/out" 2>"$T/err" && status=0 || status=$?
+"$scripts/open-landing-pr.sh" --id 102 --title "feat: a screen" --body-file "$T/shot.md" --merge --poll 0 --deadline 60 >"$T/out" 2>"$T/err" && status=0 || status=$?
 assets=$(origin_tip pr-assets)
 check "screenshot run exits 0" [ "$status" = 0 ]
-check "it checked green again before merging" grep -q "all green; checking again in 1s" "$T/err"
 check "the image is on pr-assets under the id" git -C "$ORIGIN" cat-file -e "$assets:102/shot.png"
 check "pr-assets explains itself" git -C "$ORIGIN" cat-file -e "$assets:README.md"
 check "the image lost its text chunk" bash -c "! git -C '$ORIGIN' cat-file blob '$assets:102/shot.png' | grep -aq metadata-must-go"
@@ -280,10 +280,13 @@ green
 run --id 103 --merge
 check "a failed commit status stops it" grep -q "ci/external: failure" "$T/err"
 rm "$FAKE/statuses.json"
-echo '[{"name":"Old","event":"pull_request","head_branch":"land/999","status":"completed","conclusion":"failure"},{"name":"CI","event":"pull_request","head_branch":"land/103","status":"queued","conclusion":null}]' >"$FAKE/runs.json"
+echo '[{"name":"Old","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"land/999","status":"completed","conclusion":"failure"},{"name":"Scan","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"land/103","status":"queued","conclusion":null}]' >"$FAKE/runs.json"
 review ready 0 0 landing
 run --id 103 --merge --deadline 0
-check "a queued run on this branch keeps it waiting" grep -q "still waiting for: CI\. Run" "$T/err"
+check "a queued run on this branch keeps it waiting" grep -q "still waiting for: Scan\. Run" "$T/err"
+echo '[]' >"$FAKE/runs.json"
+run --id 103 --merge --deadline 0
+check "a workflow the PR starts but GitHub has not registered keeps it waiting" grep -q "still waiting for: .github/workflows/scan.yml (not started)\. Run" "$T/err"
 check "another branch's runs do not count" bash -c "! grep -q Old '$T/err'"
 green
 review blocked 0 0 landing
@@ -298,9 +301,6 @@ touch "$FAKE/reset_main"
 run --id 103 --merge
 check "local main losing the head stops it before the merge" grep -q "local main no longer holds ${c3:0:7}" "$T/err"
 git reset -q --hard "$c3"
-echo 3 >"$FAKE/late_check"
-run --id 103 --merge --settle 1
-check "a check that turns up while it settles stops it" grep -q "Late check: failure" "$T/err"
 green
 review needs-changes 0 1 landing
 run --id 103 --merge
@@ -343,6 +343,18 @@ run --id 104 --merge
 check "the resumed PR merges" [ "$status" = 0 ]
 check "local main caught up" [ "$(git rev-parse main)" = "$(origin_tip main)" ]
 
+# A landing that changes Sources/ also starts the paths-filtered CI workflow.
+mkdir -p Sources
+echo code >Sources/a.swift
+git add Sources
+git commit -q -m "feat: some code"
+run --id 105 --merge --deadline 0
+check "a paths-filtered workflow is waited for when its files change" grep -q "still waiting for: .github/workflows/ci.yml (not started)\. Run" "$T/err"
+jq '. + [{"name":"CI","path":".github/workflows/ci.yml","event":"pull_request","head_branch":"__BRANCH__","status":"completed","conclusion":"success"}]' "$FAKE/runs.json" >"$FAKE/r" && mv "$FAKE/r" "$FAKE/runs.json"
+run --id 105 --merge
+check "then it merges" [ "$status" = 0 ]
+green
+
 # .github/ changes are merged by hand; a rerun cleans up.
 mkdir -p .github
 echo template >.github/pull_request_template.md
@@ -352,9 +364,9 @@ c6=$(git rev-parse HEAD)
 before=$(merges)
 run --id 106 --merge
 check ".github/ stops it before the merge" [ "$status" = 1 ]
-check "it gives the hand merge" grep -q "merge it by hand (gh pr merge 5 --repo $repo --merge --match-head-commit $c6)" "$T/err"
+check "it gives the hand merge" grep -q "merge it by hand (gh pr merge 6 --repo $repo --merge --match-head-commit $c6)" "$T/err"
 check ".github/ merges nothing" [ "$(merges)" = "$before" ]
-gh pr merge 5 --repo "$repo" --merge --match-head-commit "$c6"
+gh pr merge 6 --repo "$repo" --merge --match-head-commit "$c6"
 run --id 106 --merge
 check "a rerun after the hand merge cleans up" [ "$status" = 0 ]
 check "it deleted the branch" [ -z "$(origin_tip land/106)" ]
@@ -418,6 +430,26 @@ dry=$(echo "$url" | cut -d/ -f6)
 check "a dry run prints a URL" [ -n "$dry" ]
 check "a dry run leaves no objects behind" bash -c "! git cat-file -e '$dry' 2>/dev/null"
 check "a dry run pushes nothing" [ "$(origin_tip pr-assets)" = "$before" ]
+(cd "$other" && "$scripts/pr-assets.sh" --dry-run issue-1 "$T/shot.png" >"$T/dry" 2>/dev/null)
+check "a dry run from a clone without the assets leaves no ref behind" bash -c "! git -C '$other' rev-parse -q --verify refs/remotes/origin/pr-assets"
+check "and no commit behind" bash -c "! git -C '$other' cat-file -e '$(cut -f2 "$T/dry" | cut -d/ -f6)' 2>/dev/null"
+
+# Which workflows a PR starts, by GitHub's filter rules.
+wf=$T/workflows
+git init -q "$wf"
+mkdir -p "$wf/.github/workflows"
+printf 'on:\n  pull_request:\n    paths:\n      - "docs/**"\n      - "!docs/private/**"\n' >"$wf/.github/workflows/negated.yml"
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\n' >"$wf/.github/workflows/ignore.yml"
+printf 'on:\n  pull_request:\n    branches: [release]\n' >"$wf/.github/workflows/release.yml"
+printf 'on:\n  pull_request:\n    types: [closed]\n' >"$wf/.github/workflows/closed.yml"
+printf 'on: [push, pull_request]\n' >"$wf/.github/workflows/inline.yml"
+printf 'on:\n  pull_request_target:\n' >"$wf/.github/workflows/target.yml"
+git -C "$wf" add .github
+git -C "$wf" commit -q -m workflows
+starts() { (cd "$wf" && printf '%s\n' "$@" | python3 "$scripts/landing-workflows.py" HEAD | sed 's|.github/workflows/||' | paste -sd ' '); }
+check "paths with a negation" [ "$(starts docs/a.md)" = "inline.yml negated.yml" ]
+check "a negated path does not start it" [ "$(starts docs/private/a.md)" = "inline.yml" ]
+check "paths-ignore starts it for one file left over" [ "$(starts docs/private/a.md src/x.c)" = "ignore.yml inline.yml" ]
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

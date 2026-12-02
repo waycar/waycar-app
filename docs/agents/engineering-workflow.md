@@ -115,8 +115,9 @@ child.
    `scripts/open-landing-pr.sh --id <conversation id> --title <title> --body-file <pr.md> --merge`.
    It scans the title and body, uploads the screenshots to the `pr-assets`
    branch (`scripts/pr-assets.sh`), pushes local `main` to `land/<id>`
-   through the pre-push leak guard and opens the PR. Then it waits for every
-   check and for the PR sweeper's review of that head, merges with a merge
+   through the pre-push leak guard and opens the PR. Then it waits for a run
+   of every workflow the PR's files start (`scripts/landing-workflows.py`),
+   every check, and the PR sweeper's review of that head, merges with a merge
    commit pinned to the head, deletes the branch and fast-forwards local
    `main`. Everything waiting on `origin/main..main` goes in one PR, so
    several landings can share it (`@ultimate` joins their bodies), and only
