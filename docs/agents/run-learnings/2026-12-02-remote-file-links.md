@@ -17,3 +17,9 @@
 - **Watch out:** herdr's attach repaints every row by cursor moves, and the
   strip drops an unrooted word after a cursor move: a new rooted form (a
   remote link) must count as rooted there.
+- **Broke:** a reader closure stored in a local tuple escapes, so the read
+  helper's closure parameters needed `@escaping`; one Mac round trip spent.
+- **Watch out:** `EventsSession.withTransport` can wait for a replacement
+  connection: a probe of another Host checks Connected first, bounds its
+  wait and passes `retryOnLinkFailure: false`, so a printed link can never
+  make a Host reconnect.

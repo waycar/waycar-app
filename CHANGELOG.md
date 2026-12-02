@@ -13,7 +13,10 @@ Entries reference the issue that motivated them.
 
 ### Added
 
-- Tap a file link like `ssh://me@server/home/me/plan.md` or `me@server:~/plan.md` to read it, just like a plain path. Waycar opens it from the matching saved Host, and it shows in the files strip under the terminal.
+- Tap a file link like `ssh://me@server/home/me/plan.md` or
+  `me@server:~/plan.md` to read it, just like a plain path. Waycar opens it
+  from the matching saved Host, and it shows in the files strip under the
+  terminal.
 
 ### Fixed
 
