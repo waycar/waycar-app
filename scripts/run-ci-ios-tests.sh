@@ -3625,6 +3625,7 @@ package_e2e_tests=(
     '"measurement: Attach throughput with concurrent RPCs"'
     '"SFTP operations and close wait out an in-flight handle use"'
     '"a serialized channel-open wait honors deadline and cancellation"'
+    '"a Jump Host connect shares one deadline across forwarding open and handshake"'
     '"an invalidation generation rejects a watch armed before it"'
     '"exec output and EOF that the stderr read queued finish the exec at once"'
     '"a transport-send owner error with outbound pending invalidates"'
@@ -3643,7 +3644,7 @@ for package_e2e_test in "${package_e2e_tests[@]}"; do
     fi
 done
 
-package_e2e_count=138
+package_e2e_count=139
 if grep -q 'Suite "Session driver resource e2e" skipped' "$package_e2e_log" \
     || grep -q 'skipped:' "$package_e2e_log" \
     || ! grep -q "Test run with $package_e2e_count tests in 10 suites passed" "$package_e2e_log" \

@@ -128,6 +128,8 @@ public final class SSHConnection: Sendable {
                 timeout: remaining)
             let targetDriver = SessionDriver()
             do {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                guard remaining > .zero else { throw SSHError.timedOut }
                 let hostKey = try await targetDriver.handshake(
                     transport: transport,
                     endpoint: endpoint,
