@@ -498,6 +498,8 @@ actor FakeHostSSHServices: HostSSHServices {
         throw Unsupported(operation: "gitBranch")
     }
 
+    func remoteMachineName() async throws -> String? { nil }
+
     func locateCodexBar(customPath: String?) async throws -> String? {
         throw Unsupported(operation: "locateCodexBar")
     }

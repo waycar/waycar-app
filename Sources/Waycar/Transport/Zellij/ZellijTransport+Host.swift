@@ -38,6 +38,9 @@ extension ZellijTransport {
     func readPreviewFile(atPath path: String, maxBytes: Int) async throws -> Data {
         try await session.readPreviewFile(atPath: path, maxBytes: maxBytes)
     }
+    func remoteMachineName() async throws -> String? {
+        try await session.remoteMachineName()
+    }
     func modelContextWindow(selector: String) async throws -> Int? {
         try await session.modelContextWindow(selector: selector)
     }

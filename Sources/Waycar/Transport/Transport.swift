@@ -458,6 +458,9 @@ protocol Transport: Sendable {
     /// git work tree, git is missing, or `GitBranchProbe` refuses the path.
     func gitBranch(atPath path: String) async throws -> String?
 
+    /// The Host's own name as `uname -n` prints it, asked once per connection; nil when unknown.
+    func remoteMachineName() async throws -> String?
+
     /// Finds the CodexBar CLI on this Host for AI Usage: `customPath` alone
     /// when set, else `command -v` under the Host PATH fix and then the app
     /// bundle (`CodexBarCommand`). nil when there is none — an answer, not a
@@ -649,6 +652,9 @@ extension Transport {
 
     /// A transport without Host commands knows no branches.
     func gitBranch(atPath path: String) async throws -> String? { nil }
+
+    /// A transport without Host commands knows no machine name.
+    func remoteMachineName() async throws -> String? { nil }
 
     /// A transport without Host commands has no CodexBar to find.
     func locateCodexBar(customPath: String?) async throws -> String? { nil }
