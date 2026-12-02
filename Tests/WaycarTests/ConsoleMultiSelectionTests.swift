@@ -6,10 +6,13 @@ import Testing
 @MainActor
 @Suite("Console multi-selection")
 struct ConsoleMultiSelectionTests {
-    private func makeAgent(host: Host, paneID: String) -> ConsoleAgent {
+    private func makeAgent(
+        host: Host, paneID: String, workspaceID: String = "w1", backend: HostBackend = .herdr
+    ) -> ConsoleAgent {
         let agent = Agent(
             terminalID: "term_\(paneID)", kind: "codex", title: "Task", status: .idle,
-            workspaceID: "w1", tabID: "w1:t1", paneID: paneID, cwd: "/work/w1", revision: 1,
+            workspaceID: workspaceID, tabID: "\(workspaceID):t1", paneID: paneID,
+            cwd: "/work/w1", revision: 1,
             name: nil, terminalTitle: nil, terminalTitleStripped: nil, paneTitle: nil)
         return ConsoleAgent(
             hostID: host.id,
@@ -18,7 +21,8 @@ struct ConsoleMultiSelectionTests {
             workspaceLabel: nil,
             repositoryCheckout: nil,
             tabLabel: nil,
-            paneLabel: nil)
+            paneLabel: nil,
+            backend: backend)
     }
 
     // MARK: Selection set
@@ -131,6 +135,59 @@ struct ConsoleMultiSelectionTests {
         #expect(
             ConsoleBulkActions.moveAvailability(for: agents)
                 == .spansHosts(hostNames: [host9One.displayName, host9Two.displayName, host10.displayName]))
+    }
+
+    /// One Host running herdr, tmux and Codex: every runtime's Workspaces
+    /// are listed together (`ConsoleStore.workspacesByHost`).
+    private static let mixedWorkspaces = [
+        ConsoleWorkspace(id: "w1", label: "app"),
+        ConsoleWorkspace(id: "w2", label: "api"),
+        ConsoleWorkspace(id: "tmux:$1", label: "main", backend: .tmux),
+        ConsoleWorkspace(id: "tmux:$2", label: "logs", backend: .tmux),
+        ConsoleWorkspace(id: "codex:/work/app", label: "app", backend: .codex),
+    ]
+
+    /// The bug: a herdr Agent was offered tmux sessions and Codex folders,
+    /// which herdr refuses with `workspace_not_found`.
+    @Test func moveTargetsListOnlyTheAgentsOwnRuntime() {
+        let host = Host.fixture(name: "studio")
+        let herdr = makeAgent(host: host, paneID: "w1:p1")
+        let tmux = makeAgent(
+            host: host, paneID: "tmux:%3", workspaceID: "tmux:$1", backend: .tmux)
+
+        #expect(
+            ConsoleBulkActions.moveTargets(for: [herdr], in: Self.mixedWorkspaces).map(\.id)
+                == ["w2"])
+        #expect(
+            ConsoleBulkActions.moveTargets(for: [tmux], in: Self.mixedWorkspaces).map(\.id)
+                == ["tmux:$2"])
+    }
+
+    @Test func moveTargetsForASelectionNeedOneRuntime() {
+        let host = Host.fixture(name: "studio")
+        let herdrOne = makeAgent(host: host, paneID: "w1:p1")
+        let herdrTwo = makeAgent(host: host, paneID: "w2:p1", workspaceID: "w2")
+        let tmux = makeAgent(
+            host: host, paneID: "tmux:%3", workspaceID: "tmux:$1", backend: .tmux)
+
+        // Each herdr Workspace holds one checked Agent and not the other.
+        #expect(
+            ConsoleBulkActions.moveTargets(
+                for: [herdrOne, herdrTwo], in: Self.mixedWorkspaces
+            ).map(\.id) == ["w1", "w2"])
+        #expect(
+            ConsoleBulkActions.moveTargets(for: [herdrOne, tmux], in: Self.mixedWorkspaces)
+                .isEmpty)
+    }
+
+    @Test func runtimesWithoutPaneMovesGetNoTargets() {
+        let host = Host.fixture(name: "studio")
+        for backend in [HostBackend.core, .zellij, .codex, .opencode, .ultimate] {
+            let agent = makeAgent(host: host, paneID: "x:p1", workspaceID: "x", backend: backend)
+            #expect(!ConsoleBulkActions.canMove(agent))
+            #expect(ConsoleBulkActions.moveTargets(for: [agent], in: Self.mixedWorkspaces).isEmpty)
+        }
+        #expect(ConsoleBulkActions.canMove(makeAgent(host: host, paneID: "w1:p1")))
     }
 
     @Test func spansHostsMessageFormatsTwoAndThree() {

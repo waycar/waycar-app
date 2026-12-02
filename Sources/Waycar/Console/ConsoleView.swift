@@ -1775,14 +1775,11 @@ struct ConsoleView: View {
         heldAgent = console.held(heldAgent, afterMarkChangeOn: id)
     }
 
-    /// Workspaces offered as move targets for one Agent: the Agent's Host's
-    /// known workspaces, minus the one it already lives in (a same-workspace
-    /// move is a no-op, so it must not be offered).
+    /// Workspaces offered as move targets for one Agent, minus the one it
+    /// already lives in (a same-workspace move is a no-op).
     private func moveWorkspaces(for agent: ConsoleAgent) -> [ConsoleWorkspace] {
-        // herdr-core has no `pane.move`: no Move to Workspace on its rows.
-        guard agent.backend.capabilities.renaming, agent.backend != .zellij else { return [] }
-        return (console.workspacesByHost[agent.hostID] ?? [])
-            .filter { $0.id != agent.agent.workspaceID }
+        ConsoleBulkActions.moveTargets(
+            for: [agent], in: console.workspacesByHost[agent.hostID] ?? [])
     }
 
     /// Moves the Agent into `workspace` (`pane.move`). When the moved Agent
@@ -1898,8 +1895,8 @@ struct ConsoleView: View {
         _ availability: ConsoleBulkMoveAvailability, agents: [ConsoleAgent]
     ) -> [ConsoleWorkspace] {
         guard case .available(let hostID) = availability else { return [] }
-        return (console.workspacesByHost[hostID] ?? [])
-            .filter { workspace in agents.contains { $0.agent.workspaceID != workspace.id } }
+        return ConsoleBulkActions.moveTargets(
+            for: agents, in: console.workspacesByHost[hostID] ?? [])
             .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
     }
 
