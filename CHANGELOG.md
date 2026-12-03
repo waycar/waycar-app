@@ -31,7 +31,7 @@ Entries reference the issue that motivated them.
 - The Workspace and font menus keep showing your choice after you pick a new
   one. (#29)
 - Chat now shows previews only for common image types, like PNG, JPEG and
-  HEIC. This keeps previews safe. (#26)
+  HEIC. This makes previews safer. (#26)
 - The Earlier message and Newer message buttons now show up when you use
   mosh. (#30)
 - If a new agent asks a question when it starts, you answer it in the
