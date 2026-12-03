@@ -24,17 +24,24 @@ Entries reference the issue that motivated them.
 ### Fixed
 
 - A Host's page no longer keeps a hidden spinner running in the background. (#32)
-- Hermes hooks can now be repaired after another tool changes its settings. (#33)
-- Chat links now open only web pages and ask before opening a hidden address. (#27)
-- Workspace and terminal font choices stay visible after you pick a new one. (#29)
-- Chat attachment previews now use a smaller set of image formats for safer viewing. (#26)
-- Earlier and Newer message buttons now appear for Agents connected over mosh. (#30)
-- Messages now wait for you to answer an Agent's startup question in the terminal, keeping your draft safe. (#28)
+- Waycar can now fix its Hermes hooks after another tool changes Hermes's
+  settings. Update the Waycar Host Tools on your computer to get this. (#33)
+- Links in Chat now open only web pages. If a link's text hides where it
+  really goes, Waycar asks you first. (#27)
+- The Workspace and font menus keep showing your choice after you pick a new
+  one. (#29)
+- Chat now shows previews only for common image types, like PNG, JPEG and
+  HEIC. This keeps previews safe. (#26)
+- The Earlier message and Newer message buttons now show up when you use
+  mosh. (#30)
+- If a new agent asks a question when it starts, you answer it in the
+  terminal. Waycar now keeps your message until then, so your draft is
+  safe. (#28)
 - The keyboard button under an Agent now turns off when you tap it to stop
   typing. On an iPad with a narrow window, it used to stay purple.
 - On iPhone, the Back button on an Agent no longer sits under the clock,
   where it was hard to tap.
-- On an iPad in a window, Back now sits to the right of the red, yellow and
-  green window buttons instead of under them.
+- On an iPad in a window, Back now sits next to the red, yellow and green
+  window buttons, not under them.
 - Move to Workspace no longer lists Workspaces from other runtimes on the
   same computer. Moving an agent there used to fail.
