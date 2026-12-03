@@ -75,6 +75,7 @@ on:
       - scripts/ci/provision-plugin-build.sh
       - scripts/ci/package-clean-check.sh
       - scripts/ci/check-live-installer.sh
+      - scripts/test-check-live-installer.sh
       - .github/workflows/web.yml
   push:
     branches: [main]
@@ -88,6 +89,7 @@ on:
       - scripts/ci/provision-plugin-build.sh
       - scripts/ci/package-clean-check.sh
       - scripts/ci/check-live-installer.sh
+      - scripts/test-check-live-installer.sh
       - .github/workflows/web.yml
   # Daily, so an article dated for a later day goes live that day (see above).
   schedule:
@@ -128,6 +130,10 @@ jobs:
 
       - name: Test
         run: npm test
+
+      # The deploy's live check below, against a stand-in site.
+      - name: Test the live installer check
+        run: ../../scripts/test-check-live-installer.sh
 
       - name: Build
         run: npm run build
