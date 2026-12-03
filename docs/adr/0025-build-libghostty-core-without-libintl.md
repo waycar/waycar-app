@@ -16,9 +16,11 @@ Waycar builds the core itself with
 `Packages/GhosttyTerminal/Scripts/build-libghostty.sh`, pinned by commit to
 the inputs of the release we already ship: libghostty-spm `7e45d27` (tag
 `1.6.20260909`) for its build scripts and Ghostty patch set, Ghostty
-`82938b6`, and Zig 0.16.0. The Apple SDK is the selected Xcode's (27.0 for
-the first build), not upstream's CI image; the objects still declare iOS 15.0
-as their minimum, as upstream's do. Two things differ on purpose:
+`82938b6`, and Zig 0.16.0. The Apple SDK is the selected Xcode's, not
+upstream's CI image: the 2026-12-02 build used Xcode 27.2 (27B52), iOS SDK
+27.2 and Metal Toolchain 27B47. The Metal Toolchain must be installed before
+rebuilding. The objects still declare iOS 15.0 as their minimum, as upstream's
+do. Three things differ on purpose:
 
 - `-Di18n=false`, so Ghostty's own code no longer calls gettext. On iOS its
   strings were English anyway: `_()` returns the English text and the locale
@@ -27,13 +29,16 @@ as their minimum, as upstream's do. Two things differ on purpose:
   libintl is not built or bundled when i18n is off. Without it the objects
   would stay in the archive, unreferenced but still redistributed in the
   published zip.
+- `Scripts/0101-ios-first-frame-mark-on-main-thread.patch`, so the iOS
+  first-frame display mark from `Metal.loopEnter` runs on the main thread,
+  not the renderer thread, avoiding an implicit CATransaction there (#14).
 
 The script fails unless all six slices are present and none has gettext
 members or symbols, and prints the SwiftPM checksum. The zip keeps upstream's
 slices and headers, so the Swift layer and its patches are unchanged. The zip
 is published as a release asset of the public repository
 [otreva/ghosttykit](https://github.com/otreva/ghosttykit) (first release
-`1.6.20260909-82938b6-nointl.1`), together with the build scripts, the patch
+`1.6.20260909-82938b6-nointl.1`), together with the build scripts, the patches
 and `LICENSES/`, and `Package.swift`'s `libghostty` binary target points at
 it with its checksum.
 
@@ -59,10 +64,10 @@ remains in the core.
 ## Consequences
 
 - Each libghostty update now means rebuilding with the script at the new
-  pins (and checking the patch still applies and the license pins match),
+  pins (and checking the patches still apply and the license pins match),
   not just copying a URL and checksum. The build takes about 30 minutes.
 - The zip must be hosted where SwiftPM can fetch it without credentials; the
   app repository was private when this was decided (ADR 0033 opened it
   later), so it lives in the public `otreva/ghosttykit`, one release per
   build.
-- `PROVENANCE.md` records the pins, the patch and the checksum.
+- `PROVENANCE.md` records the pins, the patches and the checksum.
