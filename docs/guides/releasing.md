@@ -27,6 +27,10 @@ so write them for users and keep internal paths, ADR numbers, hostnames
 and real user or customer data out of them. Issue and PR references are
 fine; both surfaces strip them.
 
+A release file is history: a change to a release that shipped but is not
+yet submitted never rewords its old entry. It gets a new `[Unreleased]`
+entry, and the App Store What's New is where a reworded line goes.
+
 An empty `[Unreleased]` means there is nothing to release: `make publish`
 aborts and says so. The convention was not followed, and that gap is the
 finding; synthesizing notes from commits would bury it.

@@ -34,8 +34,8 @@ through GitHub and Paperclip. Branches run by an Ultimate coordinator take the
    (and into the other worktrees' `git stash pop`). Copy files aside instead.
 
 2. **PR.** Every run that changes the repo opens a PR — including docs-only
-   changes. No run lands code or docs any other way, except an Ultimate
-   branch through the [Ultimate lane](#ultimate-lane). Before opening it:
+   changes. An Ultimate branch gets its PR through the
+   [Ultimate lane](#ultimate-lane). Before opening it:
    run [Before submit](#before-submit), verify the changed surface
    (build/run the thing, not just tests; on the Mac build host follow
    [Mac workflow](mac-workflow.md), which takes `SIM_DESTINATION`'s `OS=`
@@ -76,38 +76,75 @@ through GitHub and Paperclip. Branches run by an Ultimate coordinator take the
 ## Ultimate lane
 
 For branches an Ultimate coordinator runs (started by `@ultimate` in this
-project). No PR, no GitHub review comments, no Paperclip review child.
+project). Their work still reaches public `main` through a pull request, the
+audit trail; `@ultimate` opens, checks and merges it. No Paperclip review
+child.
 
 1. **Worktree.** Ultimate creates the branch's worktree and removes it after
    landing; do not make one under `~/src/waycar-worktrees`. Never commit,
    reset or land in the main checkout. The same verification rules as the PR
    flow apply (build/run the changed surface, Conventional commits, CHANGELOG
    for user-visible changes, [Mac workflow](mac-workflow.md) for Mac runs).
-   With no PR, a CHANGELOG entry and commits reference the GitHub issue
-   (`refs #<n>`) when there is one, and nothing otherwise.
+   A CHANGELOG entry and commits reference the GitHub issue (`refs #<n>`)
+   when there is one, and nothing otherwise.
 2. **Review.** A `reviewer` subagent replaces steps 3–4: the coordinator
    starts it on the immutable `base..head` range with the acceptance
    criteria, checks each finding itself, and fixes the real ones before
    submitting. A missing run-learnings entry is still a blocking finding.
-3. **Land.** Run [Before submit](#before-submit) first. `workspace submit`
+3. **PR body.** The branch writes the body of its pull request: the
+   [template](../../.github/pull_request_template.md)'s sections without the
+   checklist. **Why** (the problem as a user or maintainer sees it), **What
+   changed** (plain words, not how), **Screenshots** for anything people see,
+   **Checked** (the evidence, one line each), and `Closes #<n>` or
+   `refs #<n>` when there is an issue. Short, plain words, an 8th-grade
+   reading level; the code shows how. Save it as
+   `~/.local/state/waycar-landing/<conversation id>/pr.md`, with screenshots
+   beside it as PNG files linked by a relative path (`![Console](console.png)`),
+   and give that path and a Conventional Commits title in the report.
+   Screenshots come from the simulator's demo data (see
+   [Proving a change](#proving-a-change)), never a real Host, address, name
+   or token. Look at each one before you hand it over: the leak guard checks
+   file names and readable bytes, never text drawn in the pixels.
+4. **Land.** Run [Before submit](#before-submit) first. `workspace submit`
    hands the branch to the lander, which merges it into local `main` with
    whatever landed meanwhile, runs the project's checks and fast-forwards
    local `main`. A failure comes back to the coordinator, which fixes the
    cause and submits again.
-4. **Push.** `@ultimate` pushes `origin main` after a landing whose branch
-   was reviewed and whose checks passed (standing permission from the user),
-   after `git log origin/main..HEAD` shows only reviewed commits: a shared
-   checkout's `main` can hold another run's unpushed ones. Coordinators and
-   their subagents never push.
-5. **CI.** `@ultimate` watches the pushed commit with
-   `scripts/ci/watch-main.py --sha <sha>` (an `automation ask` script). A red
-   run is fixed forward on a new branch through this lane.
-6. **Still the user's call.** Releases (`make publish`), App Store Connect
+5. **Pull request.** After a landing, `@ultimate` runs, in the host checkout
+   and in the background,
+   `scripts/open-landing-pr.sh --id <conversation id> --title <title> --body-file <pr.md> --merge`.
+   It scans the title and body, uploads the screenshots to the `pr-assets`
+   branch (`scripts/pr-assets.sh`), pushes local `main` to `land/<id>`
+   through the pre-push leak guard and opens the PR. Then it waits for a run
+   of every workflow the PR's files start (`scripts/landing-workflows.py`),
+   every check, and the PR sweeper's review of that head, merges with a merge
+   commit pinned to the head, deletes the branch and fast-forwards local
+   `main`. Everything waiting on `origin/main..main` goes in one PR, so
+   several landings can share it (`@ultimate` joins their bodies), and only
+   one landing PR is open at a time: what lands meanwhile goes in the next.
+   Rerun it with the same `--id` to resume, or after a fix landed. It stops,
+   leaving the PR open, on a moved head, a red check, a P0 or P1 in the
+   review (or a review that blocked it or could not run), a base other than
+   `main`, or a local `main` that no longer holds the head. The sweeper reviews landing PRs like
+   any other and posts its advisory comment, but never puts them on the
+   user's card: it sends `@ultimate` a one-way line. A PR that changes
+   `.github/` is merged by hand after reading the workflow change (the
+   script prints the command); run the script again to clean up.
+   Coordinators and their subagents never push.
+6. **CI.** `@ultimate` watches the merge commit on `main` with
+   `scripts/ci/watch-main.py --sha <sha>` (an `automation ask` script). A
+   red run is fixed forward on a new branch through this lane.
+7. **Still the user's call.** Releases (`make publish`), App Store Connect
    steps (TestFlight distribution, App Review submissions), installs on the
    user's devices, other externally visible steps that cannot be undone, and
    big hard-to-undo architecture questions. Ask first.
-7. **Cleanup.** As in the PR flow, minus Paperclip: simulators, dev
+8. **Cleanup.** As in the PR flow, minus Paperclip: simulators, dev
    servers, Mac scratch worktrees and `/tmp` dirs the run made.
+
+Screenshots for an issue go the same way: `scripts/pr-assets.sh issue-<n>
+<image.png>…` prints each image's pinned URL for the issue body or comment.
+`scripts/test-open-landing-pr.sh` tests both scripts against a scratch
+repository and a fake `gh`.
 
 ## Before submit
 

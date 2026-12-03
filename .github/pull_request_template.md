@@ -1,32 +1,33 @@
 <!--
 Title: a Conventional Commits subject (`fix:`, `feat:`, `docs:` ...), imperative,
 lowercase, describing the user-facing change.
-Link the issue first: `refs #<n>` or `Closes #<n>`. Non-trivial and
-agent-written changes need one; small fixes may go straight to a PR.
+Say why and what in plain words; the code shows how. Keep it short.
+Link the issue: `Closes #<n>`, or `refs #<n>` when this only helps. Non-trivial
+and agent-written changes need one; small fixes may go straight to a PR.
 One change per PR.
 -->
 
-refs #
+Closes #
 
-## Problem
+## Why
 
-<!-- What is wrong or missing, as a user or maintainer sees it. -->
+<!-- The problem, as a user or maintainer sees it. -->
 
-## User impact
+## What changed
 
-<!-- What changes for users, or "none" for internal work. -->
+<!-- In plain words, for users; "nothing users see" for internal work. -->
 
-## Why this approach
+## Screenshots
 
-<!-- Short: the approach you took and the main alternative you rejected. -->
+<!-- For anything people see: iPhone, and iPad where layout matters. Demo data only, never a real host, address or name. Delete this section when nothing is visible. -->
 
-## Evidence
+## Checked
 
 <!--
-Proof it works, not a promise:
-- Commands you ran and their result (`make test-app TEST_FLAGS=...`, `cargo test --locked`, `npm test`).
-- UI changes: screenshots or a recording on iPhone and, where layout matters, iPad.
+The proof, one line each: what you ran and what you saw.
+- `make test-app TEST_FLAGS=...`, `cargo test --locked`, `npm test` and their results.
 - The device or simulator and OS you used.
+"Tested locally" is not evidence.
 -->
 
 ## Checklist

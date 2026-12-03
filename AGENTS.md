@@ -259,7 +259,7 @@ Network analytics (`host_connect`, `terminal_attach`, `transport_lost`, `app_for
 
 ### Engineering workflow
 
-Worktree → PR → assigned review → bounce-back → cleanup, or for Ultimate branches the Ultimate lane (reviewer subagent → `workspace submit` → `@ultimate` pushes `main` → CI watch). Before submitting, every branch runs the guide's Before submit checks, and every run adds one run-learnings entry, a file of its own in `docs/agents/run-learnings/`. See `docs/agents/engineering-workflow.md`.
+Worktree → PR → assigned review → bounce-back → cleanup, or for Ultimate branches the Ultimate lane (reviewer subagent → PR body → `workspace submit` → `@ultimate` opens the landing PR and merges it after its checks with `scripts/open-landing-pr.sh` → CI watch). Before submitting, every branch runs the guide's Before submit checks, and every run adds one run-learnings entry, a file of its own in `docs/agents/run-learnings/`. See `docs/agents/engineering-workflow.md`.
 
 ### Mac workflow
 

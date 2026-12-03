@@ -83,10 +83,12 @@ Generated or shared files are never hand-edited:
   agent wrote. Small fixes (a typo, an obvious one-line bug) may go straight
   to a pull request.
 - One change per pull request.
-- Fill in the template: Problem, User impact, Why this approach and Evidence.
-  Evidence is what you ran and saw: the test commands and their results,
-  screenshots or a recording for UI changes (iPhone, and iPad where layout
-  matters), and the device or simulator. "Tested locally" is not evidence.
+- Fill in the template: Why, What changed, Screenshots and Checked. Say why
+  and what in plain words and keep it short; the code shows how. Screenshots
+  or a recording go in for anything people see (iPhone, and iPad where
+  layout matters), taken with demo data, never a real host, address or name.
+  Checked is what you ran and saw: the test commands and their results, and
+  the device or simulator. "Tested locally" is not evidence.
 - After review feedback, update the pull request description, not only a
   comment, so it stays the durable explanation of the change.
 - AI-assisted and agent-written pull requests are welcome at the same bar as
