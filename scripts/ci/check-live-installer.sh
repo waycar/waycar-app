@@ -23,8 +23,12 @@
 #
 # Edge propagation takes seconds: the install.sh fetch is retried up to
 # LIVE_CHECK_ATTEMPTS times (default 12), LIVE_CHECK_DELAY seconds apart
-# (default 10). WAYCAR_SITE_URL overrides https://waycar.dev. Every fetch
-# carries internal=1, so its analytics events count as ours.
+# (default 10), and so is each tarball's download, which can lag behind
+# install.sh (a 404 for the x86_64 macOS package after a scheduled deploy,
+# 2026-12-02, served minutes later). A tarball that downloads but fails its
+# checksum fails at once: its name carries its hash, so no edge serves an
+# older file under it. WAYCAR_SITE_URL overrides https://waycar.dev. Every
+# fetch carries internal=1, so its analytics events count as ours.
 set -eu
 
 expected=${1:?usage: scripts/ci/check-live-installer.sh <install.sh>}
@@ -79,8 +83,13 @@ for target in x86_64_linux aarch64_linux aarch64_darwin x86_64_darwin; do
   tarball=$(sed -n "s/^tarball_$target='\([^']*\)'\$/\1/p" "$expected")
   sum=$(sed -n "s/^sha256_$target='\([^']*\)'\$/\1/p" "$expected")
   [ -n "$tarball" ] && [ -n "$sum" ] || fail "no tarball_$target or sha256_$target line in $expected"
-  curl -fsS --retry 3 --max-time 120 "$base/plugin/$tarball?internal=1" -o "$tmp/package" \
-    || fail "$base/plugin/$tarball could not be downloaded"
+  i=1
+  until curl -fsS --retry 3 --max-time 120 "$base/plugin/$tarball?internal=1" -o "$tmp/package"; do
+    [ "$i" -lt "$attempts" ] || fail "$base/plugin/$tarball could not be downloaded after $attempts tries"
+    echo "check-live-installer: try $i of $attempts: $base/plugin/$tarball could not be downloaded; again in ${delay}s"
+    i=$((i + 1))
+    sleep "$delay"
+  done
   got=$(sha256_of "$tmp/package")
   [ "$got" = "$sum" ] || fail "$base/plugin/$tarball has sha256 $got; install.sh says $sum"
   echo "check-live-installer: $tarball matches its sha256"

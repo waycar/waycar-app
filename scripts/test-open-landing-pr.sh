@@ -288,6 +288,27 @@ echo '[]' >"$FAKE/runs.json"
 run --id 103 --merge --deadline 0
 check "a workflow the PR starts but GitHub has not registered keeps it waiting" grep -q "still waiting for: .github/workflows/scan.yml (not started)\. Run" "$T/err"
 check "another branch's runs do not count" bash -c "! grep -q Old '$T/err'"
+# Of each workflow only the newest run counts, by its latest attempt's start.
+# 2026-12-02: a CI run GitHub left queued for good, then a green one after the
+# PR was reopened. No review yet, so it stops there instead of merging.
+scan_run() { # id started suite status conclusion
+    printf '{"name":"Scan","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"__BRANCH__","id":%s,"run_started_at":"%s","check_suite_id":%s,"status":"%s","conclusion":%s}' "$@"
+}
+echo "[$(scan_run 46921281620 2026-12-02T17:19:18Z 11 queued null),$(scan_run 47034994224 2026-12-03T04:24:18Z 12 completed '"success"')]" >"$FAKE/runs.json"
+jq '. + [{"name":"Build & test (iOS Simulator)","status":"queued","conclusion":null,"check_suite":{"id":11}}]' "$FAKE/checks.json" >"$FAKE/c" && mv "$FAKE/c" "$FAKE/checks.json"
+echo '[]' >"$FAKE/comments.json"
+run --id 103 --merge --deadline 0
+check "a stale queued run and its checks do not block once a newer run passed" grep -q "still waiting for: the Waycar review\. Run" "$T/err"
+echo "[$(scan_run 2 2026-12-03T04:24:18Z 12 completed '"success"'),$(scan_run 1 2026-12-02T15:59:16Z 11 completed '"cancelled"')]" >"$FAKE/runs.json"
+jq '. + [{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"cancelled","check_suite":{"id":11}}]' "$FAKE/checks.json" >"$FAKE/c" && mv "$FAKE/c" "$FAKE/checks.json"
+run --id 103 --merge --deadline 0
+check "a replaced run that was cancelled fails nothing" grep -q "still waiting for: the Waycar review\. Run" "$T/err"
+echo "[$(scan_run 1 2026-12-02T15:59:16Z 11 completed '"success"'),$(scan_run 2 2026-12-02T15:59:16Z 12 queued null)]" >"$FAKE/runs.json"
+run --id 103 --merge --deadline 0
+check "a newer queued run keeps it waiting after an older green one" grep -q "still waiting for: Scan, the Waycar review\. Run" "$T/err"
+echo "[$(scan_run 2 2026-12-02T15:59:16Z 12 completed '"success"'),$(scan_run 1 2026-12-03T09:00:00Z 11 completed '"failure"')]" >"$FAKE/runs.json"
+run --id 103 --merge --deadline 0
+check "a re-run of an older run counts as the newest" grep -q "checks failed on ${c3:0:7}: .*Scan: failure" "$T/err"
 green
 review blocked 0 0 landing
 run --id 103 --merge

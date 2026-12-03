@@ -117,7 +117,9 @@ child.
    branch (`scripts/pr-assets.sh`), pushes local `main` to `land/<id>`
    through the pre-push leak guard and opens the PR. Then it waits for a run
    of every workflow the PR's files start (`scripts/landing-workflows.py`),
-   every check, and the PR sweeper's review of that head, merges with a merge
+   every check (of each workflow only its newest run counts, so a run GitHub
+   left queued after a reopen blocks nothing), and the PR sweeper's review of
+   that head, merges with a merge
    commit pinned to the head, deletes the branch and fast-forwards local
    `main`. Everything waiting on `origin/main..main` goes in one PR, so
    several landings can share it (`@ultimate` joins their bodies), and only
@@ -133,7 +135,9 @@ child.
    Coordinators and their subagents never push.
 6. **CI.** `@ultimate` watches the merge commit on `main` with
    `scripts/ci/watch-main.py --sha <sha>` (an `automation ask` script). A
-   red run is fixed forward on a new branch through this lane.
+   red run is fixed forward on a new branch through this lane. When the PR's
+   CI run passed on exactly the merge commit's tree, the push run skips its
+   macOS jobs and still ends green (`scripts/ci/pr-tested-tree.sh`).
 7. **Still the user's call.** Releases (`make publish`), App Store Connect
    steps (TestFlight distribution, App Review submissions), installs on the
    user's devices, other externally visible steps that cannot be undone, and
@@ -493,7 +497,9 @@ When a coordinator splits one change across workers:
   `actions/cache/save` step.
 - Hosted iOS lanes keep `host-load.log` in their diagnostics artifact
   (one-minute load against cores, free memory, top processes); a gap of
-  minutes between samples means the runner itself stalled. A new iOS 27
+  minutes between samples means the runner itself stalled. The same
+  artifact keeps each fixture sshd's log (`13-sshd-modern.log`), which shows
+  what the Host side did when a real-SSH test hangs. A new iOS 27
   simulator's first boot saturates the 3-core `xcode-27` runner for about
   15 minutes. A throwaway probe workflow on a scratch branch settles a
   hosted-runner question in one run.

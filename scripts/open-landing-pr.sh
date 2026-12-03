@@ -16,7 +16,8 @@
 #    hook's leak guard, and opens the pull request against `main`, or updates
 #    the open one for this id.
 # 3. With --merge it waits until every workflow the PR's files start has a
-#    run (scripts/landing-workflows.py), every check of that head has passed,
+#    run (scripts/landing-workflows.py), every check of that head has passed
+#    (of each workflow, only its newest run and that run's checks count),
 #    and the Waycar review of that head qualified it as a landing PR with no
 #    P0 or P1 finding. Then it merges with a merge commit pinned to that
 #    head, deletes the branch and fast-forwards local `main`.
@@ -297,16 +298,27 @@ while :; do
     pending=()
     failed=()
     secret_scan=0
+    # This branch's PR runs, including ones queued before they have a job.
+    # Only each workflow's newest run counts (its latest attempt's start, then
+    # its id): a run it replaced, such as one GitHub left queued for good
+    # (2026-12-02) before the PR was reopened, blocks nothing, and neither do
+    # its check suite's checks.
+    runs=$(gh api --paginate "repos/$repo/actions/runs?head_sha=$head&per_page=100" \
+        --jq ".workflow_runs[] | select(.event == \"pull_request\" and .head_branch == \"$branch\")
+            | [.path, (.run_started_at // .created_at // \"\"), (.id // 0), (.check_suite_id // \"\"), .name, .status, (.conclusion // \"\")] | @tsv") ||
+        die "could not read the workflow runs"
+    runs=$(sort -t $'\t' -k1,1 -k2,2r -k3,3nr <<<"$runs")
+    replaced=$(awk -F '\t' '$1 != "" && seen[$1]++ && $4 != "" { print $4 }' <<<"$runs")
+    runs=$(awk -F '\t' '$1 != "" && !seen[$1]++' <<<"$runs")
     checks=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" \
-        --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv') || die "could not read the checks"
+        --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.check_suite.id // "")] | @tsv') || die "could not read the checks"
+    if [ -n "$replaced" ]; then
+        checks=$(awk -F '\t' 'NR == FNR { gone[$1]; next } !($4 in gone)' <(echo "$replaced") - <<<"$checks")
+    fi
     statuses=$(gh api --paginate "repos/$repo/commits/$head/status?per_page=100" \
         --jq '.statuses[] | [.context, "status", .state] | @tsv') || die "could not read the statuses"
-    # This branch's PR runs, including ones queued before they have a job.
-    runs=$(gh api --paginate "repos/$repo/actions/runs?head_sha=$head&per_page=100" \
-        --jq ".workflow_runs[] | select(.event == \"pull_request\" and .head_branch == \"$branch\") | [.name, .status, (.conclusion // \"\"), .path] | @tsv") ||
-        die "could not read the workflow runs"
     while IFS= read -r workflow; do
-        [ -z "$workflow" ] || cut -f4 <<<"$runs" | grep -qxF "$workflow" || pending+=("$workflow (not started)")
+        [ -z "$workflow" ] || cut -f1 <<<"$runs" | grep -qxF "$workflow" || pending+=("$workflow (not started)")
     done <<<"$expected"
     while IFS=$'\t' read -r name status conclusion _; do
         [ -n "$name" ] || continue
@@ -325,7 +337,7 @@ while :; do
             esac
             [ "$name/$conclusion" != "Secret scan/success" ] || secret_scan=1
         fi
-    done < <(printf '%s\n%s\n%s\n' "$checks" "$statuses" "$runs")
+    done < <(printf '%s\n%s\n%s\n' "$checks" "$statuses" "$(cut -f5- <<<"$runs")")
     [ "${#failed[@]}" = 0 ] || die "checks failed on ${head:0:7}: $(printf '%s; ' "${failed[@]}")PR #$pr stays open: fix it on a new landing, then run this again"
     [ "$secret_scan" = 1 ] || pending+=("Secret scan")
 

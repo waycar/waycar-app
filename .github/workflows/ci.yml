@@ -94,8 +94,72 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request run records the tree it tests (the PR merged into main),
+  # for pr-tested below on the push that merges it.
+  tested-tree:
+    name: Record the tested tree
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Test the push gate
+        run: scripts/test-pr-tested-tree.sh
+
+      - name: Write the tree
+        run: git rev-parse 'HEAD^{tree}' >"$RUNNER_TEMP/tested-tree"
+
+      # A failed upload only makes the merge's push run everything.
+      # overwrite: a re-run of this job uploads the same name again.
+      - name: Upload the tree
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree
+          path: ${{ runner.temp }}/tested-tree
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # A push to main whose merged pull request already passed this workflow on
+  # exactly main's new tree skips the three macOS jobs. The run still ends
+  # `success`, which the TestFlight gate (a successful push run of this
+  # workflow for the sha) and the CI watch (scripts/ci/ci-evidence.py) read.
+  # A direct push, a different tree, a missing artifact or any error runs
+  # them all (scripts/ci/pr-tested-tree.sh), and so does a failed gate: the
+  # macOS jobs run unless it says `true`. Manual runs never skip.
+  pr-tested:
+    name: Merged PR tested this tree
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the PR run's tested-tree artifact
+      pull-requests: read # the PR that merged the sha
+    outputs:
+      tested: ${{ steps.gate.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Compare with the merged PR's tested tree
+        id: gate
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/pr-tested-tree.sh "$GITHUB_SHA"
+
   build-test:
     name: Build & test (iOS Simulator)
+    needs: pr-tested
+    if: ${{ !cancelled() && needs.pr-tested.outputs.tested != 'true' }}
     # GitHub's Xcode 27 image (macOS 27): macos-26 carries only Xcode 26,
     # which can't build the iOS 27 SDK project. Its jobs select the newest
     # Xcode 27 on the image first.
@@ -296,6 +360,8 @@ jobs:
 
   waycarssh-package-e2e:
     name: WaycarSSH package E2E (iOS Simulator)
+    needs: pr-tested
+    if: ${{ !cancelled() && needs.pr-tested.outputs.tested != 'true' }}
     runs-on: xcode-27
     # The package step's 72 plus the steps before it.
     timeout-minutes: 75
@@ -348,6 +414,8 @@ jobs:
   # them skipped (a launch failure is a skip) or their test count changed.
   swiftmosh-package:
     name: SwiftMosh package (macOS host)
+    needs: pr-tested
+    if: ${{ !cancelled() && needs.pr-tested.outputs.tested != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
