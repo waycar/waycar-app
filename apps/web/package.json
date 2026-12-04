@@ -30,6 +30,6 @@
     "wrangler": "^4.167.0"
   },
   "dependencies": {
-    "posthog-js": "^1.454.2"
+    "posthog-js": "^1.456.2"
   }
 }
