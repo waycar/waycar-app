@@ -4,9 +4,12 @@
 #
 # Pinned inputs: libghostty-spm's build scripts and Ghostty patch set at
 # release 1.6.20260909, the Ghostty commit that release ships (its
-# Ghostty.ref), and Zig 0.16.0. Waycar adds -Di18n=false and one patch,
-# 0100-gate-libintl-on-i18n.patch. The Apple SDK is whatever Xcode is
-# selected; the script prints it, and PROVENANCE.md records the one used.
+# Ghostty.ref), and Zig 0.16.0. Waycar adds -Di18n=false and two patches:
+# 0100-gate-libintl-on-i18n.patch, and
+# 0101-ios-first-frame-mark-on-main-thread.patch, which has the main thread
+# mark the content layer for its first frame instead of the renderer thread.
+# The Apple SDK is whatever Xcode is selected; the script prints it, and
+# PROVENANCE.md records the one used.
 #
 # Usage: Scripts/build-libghostty.sh [work-dir]
 #   work-dir defaults to .build/libghostty-build in this package (git-ignored).
@@ -72,8 +75,10 @@ else
     checkout "$GHOSTTY_REPO" "$GHOSTTY_DIR" "$GHOSTTY_COMMIT"
 
     # Upstream's apply-patches.sh applies Patches/ghostty in name order, so
-    # ours runs last, on top of the release's own set.
-    cp "$SCRIPT_DIR/0100-gate-libintl-on-i18n.patch" "$SPM_DIR/Patches/ghostty/"
+    # ours run last, on top of the release's own set.
+    cp "$SCRIPT_DIR/0100-gate-libintl-on-i18n.patch" \
+        "$SCRIPT_DIR/0101-ios-first-frame-mark-on-main-thread.patch" \
+        "$SPM_DIR/Patches/ghostty/"
 
     (
         cd "$SPM_DIR"

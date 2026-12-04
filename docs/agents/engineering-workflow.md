@@ -374,7 +374,7 @@ When a coordinator splits one change across workers:
 - `Process` is not in the iOS SDK; `posix_spawn` works in the simulator.
 - One Core Animation call off the main thread, even `setNeedsDisplay`,
   opens an implicit transaction that commits only when that thread exits,
-  and the commit can lay out UIKit there (GhosttyTerminal patch 7).
+  and the commit can lay out UIKit there (fixed in the Ghostty core by patch 0101, #14).
   `CA_DEBUG_TRANSACTIONS=1` in the scheme's test environment (a throwaway
   commit) names who opened it. A red test for a logged symptom reads
   `OSLogStore(scope: .currentProcessIdentifier)` up to a marker it logs
