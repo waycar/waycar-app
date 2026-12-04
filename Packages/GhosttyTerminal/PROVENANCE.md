@@ -13,7 +13,7 @@
   resolved.
 - The native core is not vendored as source. `Package.swift`'s `libghostty`
   binary target is Waycar's own build (ADR 0025), published as the release
-  `1.6.20260909-82938b6-nointl.1` of the public repository
+  `1.6.20260909-82938b6-nointl.2` of the public repository
   <https://github.com/otreva/ghosttykit> (asset `GhosttyKit.xcframework.zip`,
   with `LICENSES.zip` beside it). It replaces upstream's release asset
   `upstream.82938b633ba6/GhosttyKit.xcframework.zip` (checksum
@@ -26,9 +26,13 @@
   `82938b633ba646db38591d969c3c526332bd7e65` (that commit's `Ghostty.ref`)
   and Zig 0.16.0, adding `-Di18n=false` and
   `Scripts/0100-gate-libintl-on-i18n.patch` (in Ghostty's
-  `src/build/SharedDeps.zig`, libintl is linked only when i18n is on). The
+  `src/build/SharedDeps.zig`, libintl is linked only when i18n is on), plus
+  `Scripts/0101-ios-first-frame-mark-on-main-thread.patch` (the first-frame
+  display mark from `Metal.loopEnter` runs on the main thread, not the
+  renderer thread, so it opens no implicit CATransaction there; #14). The
   Apple SDK comes from the selected Xcode, not from upstream's CI: the build
-  of 2026-09-30 used Xcode 27.0 (27A266a) with the iOS 27.0 SDK. Its objects
+  of 2026-12-02 used Xcode 27.2 (27B52), the iOS 27.2 SDK and Metal Toolchain
+  27B47. The Metal Toolchain must be installed before rebuilding. Its objects
   still declare a minimum of iOS 15.0 (`LC_BUILD_VERSION` minos, the same as
   upstream's asset), below the app's iOS 18.0 target. The result has
   upstream's six slices (`ios-arm64`, `ios-arm64_x86_64-simulator`,
@@ -36,8 +40,8 @@
   `xros-arm64_x86_64-simulator`) and identical headers; each archive loses
   exactly the 30 gettext and gnulib members (`bindtextdom.o` …
   `version.o`) and has no gettext symbols, defined or referenced. That build
-  is 76,042,185 bytes, SwiftPM checksum
-  `d64018c8fad48bf84a32622c653d33ef0d40ed154e2a760304924497b79c7de9`, and is
+  is 76,029,598 bytes, SwiftPM checksum
+  `fe17748c09f1df0a3e74ef69d0322b8b740eea16cec9025cf7fd31e63bec670e`, and is
   the hosted asset. The zip holds file timestamps, so a rebuild gives a new
   checksum even from the same inputs; `Package.swift` must name the checksum
   of the zip actually hosted. The script also writes `LICENSES/` (the
@@ -234,25 +238,6 @@
    - On the iPadOS 27 iPad #80 was verified on, none of this fires: hardware
      keys reach the view only as `insertText`, with no press and no command.
      The app handles that path (`WaycarTerminalView.insertText`).
-7. **The renderer thread's display mark moves to the main thread**
-   (`GhosttyContentLayerMarks.swift`, installed by
-   `TerminalController.initializeRuntimeIfNeeded`). libghostty-spm's
-   `0005-ios-metal-rendering.sh` kicks the first frame with `setNeedsDisplay`
-   from `Metal.loopEnter`, assuming the render loop runs on the main thread;
-   it runs on the renderer thread. That mark opened an implicit CATransaction
-   on the renderer thread, which Core Animation committed only as the thread
-   exited inside `ghostty_surface_free`, laying out UIKit there: on iPadOS a
-   navigation controller, where Auto Layout threw
-   NSInternalInconsistencyException and the app died (weekly iPad run,
-   2026-11-15). `CA_DEBUG_TRANSACTIONS=1` named that mark as the creator of
-   every such transaction. The patch replaces `-[CALayer
-   setNeedsDisplayInRect:]` with one that sends a mark on ghostty's
-   `IOSurfaceLayer` off the main thread to `setNeedsDisplay` on the main
-   thread and passes every other call straight through. Drop it once the core
-   no longer marks the layer off the main thread (#14, which needs a core
-   rebuild); until then
-   `TerminalSurfaceOrphanLayerTests.freeingASurfaceLeavesNoTransactionOnItsRendererThread`
-   fails without it.
 
 The patches are exercised against the live surface by the app suite's
 `TerminalTouchInteractionTests` (word and link selection, handle drags, taps
@@ -269,13 +254,15 @@ Diff upstream's new `Sources/` against the commit above and re-apply the
 patches. In `Scripts/build-libghostty.sh` set the new libghostty-spm commit,
 the Ghostty commit from that commit's `Ghostty.ref`, and the Zig version its
 build requires (its `.github/workflows/build.yml` and Ghostty's
-`minimum_zig_version`). Check that `0100-gate-libintl-on-i18n.patch` still
-applies; if Ghostty moved that block, regenerate it with
+`minimum_zig_version`). Install the selected Xcode's Metal Toolchain before
+rebuilding. Check that `0100-gate-libintl-on-i18n.patch` and
+`0101-ios-first-frame-mark-on-main-thread.patch` still apply; if Ghostty
+moved either block, regenerate the patch with
 `git diff --full-index` from a clean Ghostty checkout at the new commit, not
 from the build tree, which carries libghostty-spm's own `SharedDeps.zig`
 edits. Update the package hashes and versions in
 `Scripts/collect-libghostty-licenses.sh` to the new `build.zig.zon` pins.
-Rebuild, copy the scripts, patch and `LICENSES/` into otreva/ghosttykit and
+Rebuild, copy the scripts, patches and `LICENSES/` into otreva/ghosttykit and
 update its README, publish a new release there (tag
 `<libghostty-spm release>-<Ghostty short commit>-nointl.<n>`) with the zip and
 `LICENSES.zip`, and set `Package.swift`'s `libghostty` URL and checksum and

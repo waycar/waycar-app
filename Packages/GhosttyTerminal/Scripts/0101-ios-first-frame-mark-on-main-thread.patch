@@ -1,0 +1,24 @@
+diff --git a/src/renderer/Metal.zig b/src/renderer/Metal.zig
+index 8d728fdf014758553a57faa8618c921c32698c42..4968ff003b9b9357bc4d202e9c05a8d9c4a1aabe 100644
+--- a/src/renderer/Metal.zig
++++ b/src/renderer/Metal.zig
+@@ -188,8 +188,18 @@ pub fn loopEnter(self: *Metal) void {
+ 
+     // iOS: sublayer bounds are already set before the callback is wired up,
+     // so no display message fires automatically. Kick the first frame.
++    //
++    // loopEnter runs on the renderer thread. A mark made here opens an
++    // implicit CATransaction that nothing commits until the thread exits,
++    // and that commit can lay out UIKit off the main thread. So ask the
++    // main thread to make the mark; the perform retains the layer until
++    // it has run.
+     if (comptime (builtin.os.tag == .ios or builtin.os.tag == .visionos or builtin.os.tag == .maccatalyst)) {
+-        self.layer.layer.msgSend(void, objc.sel("setNeedsDisplay"), .{});
++        self.layer.layer.msgSend(
++            void,
++            objc.sel("performSelectorOnMainThread:withObject:waitUntilDone:"),
++            .{ objc.sel("setNeedsDisplay"), @as(?*anyopaque, null), false },
++        );
+     }
+ }
+ 

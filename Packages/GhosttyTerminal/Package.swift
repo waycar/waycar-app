@@ -48,8 +48,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "libghostty",
-            url: "https://github.com/otreva/ghosttykit/releases/download/1.6.20260909-82938b6-nointl.1/GhosttyKit.xcframework.zip",
-            checksum: "d64018c8fad48bf84a32622c653d33ef0d40ed154e2a760304924497b79c7de9"
+            url: "https://github.com/otreva/ghosttykit/releases/download/1.6.20260909-82938b6-nointl.2/GhosttyKit.xcframework.zip",
+            checksum: "fe17748c09f1df0a3e74ef69d0322b8b740eea16cec9025cf7fd31e63bec670e"
         ),
     ]
 )
