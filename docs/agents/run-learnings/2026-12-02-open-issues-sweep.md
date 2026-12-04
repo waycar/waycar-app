@@ -30,4 +30,13 @@
   prompt costs each prompt herdr's ~100 ms API tick and breaks the pinned
   no-screen-read E2E; put a dialog check on the Blocked path, which
   already reads the screen.
+- **Broke:** a worker that waited on a 30-minute Mac build through a
+  background `ssh … while ! grep` watcher never woke: the watcher died with
+  a host restart and the branch sat idle a day after the build had passed.
+  For a long Mac job, poll its log in the foreground, or check the log
+  yourself when a wake is overdue.
+- **Watch out:** a Ghostty core rebuild needs the selected Xcode's Metal
+  Toolchain (`xcodebuild -showComponent metalToolchain`). An Xcode update
+  leaves it uninstalled, and Waycar's own builds never notice. Installing it
+  is a Mac-wide change, so ask the Mac's owner first.
 
