@@ -22,12 +22,12 @@
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@astrojs/markdown-satteri": "0.4.10",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "astro": "^7.4.13",
     "esbuild": "^0.28.2",
     "qrcode-generator": "^2.0.4",
     "typescript": "^6.0.3",
-    "wrangler": "^4.167.0"
+    "wrangler": "^4.169.1"
   },
   "dependencies": {
     "posthog-js": "^1.454.2"
