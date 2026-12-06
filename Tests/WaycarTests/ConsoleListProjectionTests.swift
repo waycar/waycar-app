@@ -97,6 +97,11 @@ struct ConsoleListProjectionTests {
         #expect(held(opened(.working), .working, opened(.blocked)) == opened(.blocked))
         #expect(held(opened(.done), .idle, opened(.blocked)) == opened(.blocked))
         #expect(held(marked, .idle, opened(.working)) == opened(.working))
+        // The resnapshot after a status delta brings the recency the delta
+        // lacked: a hold listing that status takes it, the opening's does not.
+        #expect(held(opened(.working), .working, opened(.working, seq: 4)) == opened(.working, seq: 4))
+        #expect(held(opened(.done), .idle, opened(.idle, seq: 4)) == opened(.done))
+        #expect(held(marked, .idle, opened(.idle, seq: 4)) == marked)
         // Listed again after a gap: judged against the held row.
         #expect(held(opened(.done), nil, opened(.idle)) == opened(.done))
         #expect(held(opened(.unknown), nil, opened(.working)) == opened(.working))
