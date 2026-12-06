@@ -249,15 +249,18 @@ enum ConsoleListProjection {
         return options.first(where: { $0.id == id })?.agents ?? []
     }
 
-    /// The open Agent's held row against its live one (`live`): the hold
-    /// stays through what opening the Agent causes (its recency, its unread
-    /// mark, the Done → Idle of reading a Done Agent) and is re-taken from
-    /// `live` once the Agent reports a status of its own (Working, Blocked,
-    /// a new Done, any other), so it sorts, heads, counts and filters in its
-    /// live group. Statuses compare as the Host reports them, before marks.
-    static func held(_ held: ConsoleAgent?, live: ConsoleAgent?) -> ConsoleAgent? {
+    /// The open Agent's held row after its live status went from `was`
+    /// (nil: not listed; the held row's then) to `live`'s: the hold stays
+    /// through what opening the Agent causes (its recency, its unread mark,
+    /// the Done → Idle of reading a Done Agent) and is re-taken from `live`
+    /// for any other change (Working, Blocked, a new Done), so it sorts,
+    /// heads, counts and filters in its live group. Statuses compare as the
+    /// Host reports them, before marks.
+    static func held(
+        _ held: ConsoleAgent?, live: ConsoleAgent?, was: AgentStatus?
+    ) -> ConsoleAgent? {
         guard let held, let live, live.id == held.id else { return held }
-        let was = held.herdrStatus
+        let was = was ?? held.herdrStatus
         let now = live.herdrStatus
         return now == was || (was == .done && now == .idle) ? held : live
     }

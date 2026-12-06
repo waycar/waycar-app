@@ -73,24 +73,36 @@ struct ConsoleListProjectionTests {
 
     @Test func theHoldStaysThroughWhatOpeningCausesAndFollowsTheAgentsOwnStatus() {
         let host = Host.fixture(name: "alpha")
-        func opened(_ status: AgentStatus) -> ConsoleAgent {
-            consoleAgent(host: host, paneID: "opened", status: status)
+        func opened(_ status: AgentStatus, seq: Int = 1) -> ConsoleAgent {
+            ConsoleAgent(
+                hostID: host.id, hostName: host.displayName,
+                agent: Agent(.fixture(paneID: "opened", status: status, stateChangeSeq: seq)),
+                workspaceLabel: nil, repositoryCheckout: nil)
+        }
+        func held(
+            _ held: ConsoleAgent?, _ was: AgentStatus?, _ live: ConsoleAgent?
+        ) -> ConsoleAgent? {
+            ConsoleListProjection.held(held, live: live, was: was)
         }
         // Reading a Done Agent turns it Idle: the hold stays.
-        #expect(ConsoleListProjection.held(opened(.done), live: opened(.idle)) == opened(.done))
-        // So does reading one the user marked unread (Idle on the Host).
+        #expect(held(opened(.done), .done, opened(.idle, seq: 2)) == opened(.done))
+        // A new Done after that re-takes it, with its new recency.
+        #expect(held(opened(.done), .idle, opened(.done, seq: 3)) == opened(.done, seq: 3))
+        // Marked unread, it is Idle on the Host: reading it changes nothing.
         var marked = opened(.idle)
         marked.display(as: .done)
-        #expect(ConsoleListProjection.held(marked, live: opened(.idle)) == marked)
-        // A status of its own re-takes it, a new Done too.
-        #expect(ConsoleListProjection.held(opened(.unknown), live: opened(.working)) == opened(.working))
-        #expect(ConsoleListProjection.held(opened(.working), live: opened(.blocked)) == opened(.blocked))
-        #expect(ConsoleListProjection.held(opened(.done), live: opened(.blocked)) == opened(.blocked))
-        #expect(ConsoleListProjection.held(opened(.idle), live: opened(.done)) == opened(.done))
-        #expect(ConsoleListProjection.held(marked, live: opened(.working)) == opened(.working))
+        #expect(held(marked, .idle, opened(.idle)) == marked)
+        // A status of its own re-takes it.
+        #expect(held(opened(.unknown), .unknown, opened(.working)) == opened(.working))
+        #expect(held(opened(.working), .working, opened(.blocked)) == opened(.blocked))
+        #expect(held(opened(.done), .idle, opened(.blocked)) == opened(.blocked))
+        #expect(held(marked, .idle, opened(.working)) == opened(.working))
+        // Listed again after a gap: judged against the held row.
+        #expect(held(opened(.done), nil, opened(.idle)) == opened(.done))
+        #expect(held(opened(.unknown), nil, opened(.working)) == opened(.working))
         // No live row (a departing one), or none held.
-        #expect(ConsoleListProjection.held(opened(.done), live: nil) == opened(.done))
-        #expect(ConsoleListProjection.held(nil, live: opened(.working)) == nil)
+        #expect(held(opened(.done), .done, nil) == opened(.done))
+        #expect(held(nil, .unknown, opened(.working)) == nil)
     }
 
     // MARK: Status headings
@@ -183,7 +195,7 @@ struct ConsoleListProjectionTests {
         }
 
         #expect(rows(held: opened) == ["# Idle 1", "idle", "# Other 1", "opened"])
-        let held = try #require(ConsoleListProjection.held(opened, live: nowWorking))
+        let held = try #require(ConsoleListProjection.held(opened, live: nowWorking, was: .unknown))
         #expect(rows(held: held) == ["# Working 1", "opened", "# Idle 1", "idle"])
         let counts = ConsoleListProjection.statusCounts(live, held: held)
         #expect(counts[.working] == 1)

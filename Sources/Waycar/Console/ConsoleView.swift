@@ -455,9 +455,11 @@ struct ConsoleView: View {
             if let id, !isMove { console.markRead(id) }
         }
         // The open Agent goes Working, Blocked or Done: list it there, as its
-        // card already shows (`ConsoleStore.held(afterStatusChangeOf:)`).
-        .onChange(of: heldAgent.flatMap { console.listedAgent($0.id)?.herdrStatus }) {
-            heldAgent = console.held(afterStatusChangeOf: heldAgent)
+        // card already shows (`ConsoleStore.held(_:afterStatusChangeFrom:)`).
+        // Opening another Agent is no change of status.
+        .onChange(of: heldLiveStatus) { previous, current in
+            guard let previous, previous.id == current?.id else { return }
+            heldAgent = console.held(heldAgent, afterStatusChangeFrom: previous.status)
         }
         .environment(\.consoleCommandRegistry, commandRegistry)
         .environment(\.sampleConnect, sampleConnect)
@@ -2037,6 +2039,18 @@ struct ConsoleView: View {
             console.hostStatuses[host.id] == nil
                 ? nil : (host.id, console.moshCapsuleState(for: host.id))
         })
+    }
+
+    /// The open Agent's live Host status (nil while it is not listed).
+    private struct HeldLiveStatus: Equatable {
+        let id: ConsoleAgent.ID
+        let status: AgentStatus?
+    }
+
+    private var heldLiveStatus: HeldLiveStatus? {
+        heldAgent.map {
+            HeldLiveStatus(id: $0.id, status: console.listedAgent($0.id)?.herdrStatus)
+        }
     }
 
     /// The store's index less the departing rows already deleted from the

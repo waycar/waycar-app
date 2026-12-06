@@ -764,9 +764,9 @@ final class ConsoleStore {
     /// The Console index's rows: `agents` in Console order with unread marks
     /// applied (a marked Idle Agent lists as Done), except that `held` — the
     /// row a window listed when it opened that Agent, re-taken when its
-    /// status changes (`held(afterStatusChangeOf:)`) — keeps that place, so
-    /// what opening it causes (a Done Agent turns Idle and its recency
-    /// moves) does not move it in that window's list.
+    /// status changes (`held(_:afterStatusChangeFrom:)`) — keeps that
+    /// place, so what opening it causes (a Done Agent turns Idle and its
+    /// recency moves) does not move it in that window's list.
     /// `departingRows` stay listed where they were until their hold ends,
     /// and a resumed Agent the user backed out of unused is no longer listed
     /// while its Pane closes (`ClosedSessionsStore.backedOutResumes`).
@@ -862,12 +862,12 @@ final class ConsoleStore {
         return listedAgent(id)
     }
 
-    /// A window's held row after the held Agent's live status changed:
-    /// re-taken from the live row for a status of the Agent's own, kept for
-    /// the Idle that opening a Done Agent causes
-    /// (`ConsoleListProjection.held(_:live:)`).
-    func held(afterStatusChangeOf held: ConsoleAgent?) -> ConsoleAgent? {
-        ConsoleListProjection.held(held, live: held.flatMap { listedAgent($0.id) })
+    /// A window's held row after the held Agent's live status changed from
+    /// `was`: re-taken from the live row for a status of the Agent's own,
+    /// kept for the Idle that opening a Done Agent causes
+    /// (`ConsoleListProjection.held(_:live:was:)`).
+    func held(_ held: ConsoleAgent?, afterStatusChangeFrom was: AgentStatus?) -> ConsoleAgent? {
+        ConsoleListProjection.held(held, live: held.flatMap { listedAgent($0.id) }, was: was)
     }
 
     /// Aligns Host projections with the catalog. Editing a Host replaces its

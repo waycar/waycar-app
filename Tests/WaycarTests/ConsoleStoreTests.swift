@@ -2547,7 +2547,8 @@ struct ConsoleStoreTests {
         #expect(store.indexAgents(holding: held).map(\.id) == [other, open])
 
         // The open Agent blocks. Until the window re-takes its hold for that
-        // (`held(afterStatusChangeOf:)`), it keeps its Idle place below `other`.
+        // (`held(_:afterStatusChangeFrom:)`), it keeps its Idle place below
+        // `other`.
         await transport.setSnapshot(
             .fixture(agents: [
                 .fixture(paneID: "w1:p1", status: .blocked, stateChangeSeq: 3),
@@ -2574,8 +2575,8 @@ struct ConsoleStoreTests {
         let host = Host.fixture()
         let transport = ScriptedTransport(
             snapshot: .fixture(agents: [
-                .fixture(paneID: "w1:p1", status: .done, stateChangeSeq: 3),
-                .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 2),
+                .fixture(paneID: "w1:p1", status: .done, stateChangeSeq: 2),
+                .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 3),
                 .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
             ]))
         let store = makeStore(transports: [host.id: transport])
@@ -2594,33 +2595,40 @@ struct ConsoleStoreTests {
         store.markRead(open)
 
         /// herdr reports `status` for the open Agent; returns the window's
-        /// `held` row after it.
+        /// `held` row after it, re-taken as the Console does.
         func report(
             _ status: AgentStatus, sequence: Int, holding held: ConsoleAgent
         ) async throws -> ConsoleAgent {
+            let was = store.listedAgent(open)?.herdrStatus
             await transport.setSnapshot(
                 .fixture(agents: [
                     .fixture(paneID: "w1:p1", status: status, stateChangeSeq: sequence),
-                    .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 2),
+                    .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 3),
                     .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
                 ]))
             #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: status)) == true)
             try await waitUntil("the open Agent should report \(status.rawValue)") {
                 store.agents.first { $0.id == open }?.agent.stateChangeSeq == sequence
             }
-            return try #require(store.held(afterStatusChangeOf: held))
+            return try #require(store.held(held, afterStatusChangeFrom: was))
         }
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
 
-        // Read on opening: still listed first among the Done Agents.
+        // Read on opening: still listed second among the Done Agents.
         held = try await report(.idle, sequence: 4, holding: held)
         #expect(held.agent.status == .done)
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
+
+        // A new Done: now the newest of them.
+        held = try await report(.done, sequence: 5, holding: held)
+        #expect(held.agent.stateChangeSeq == 5)
         #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
 
-        held = try await report(.working, sequence: 5, holding: held)
+        held = try await report(.working, sequence: 6, holding: held)
         #expect(held.agent.status == .working)
         #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
 
-        held = try await report(.blocked, sequence: 6, holding: held)
+        held = try await report(.blocked, sequence: 7, holding: held)
         #expect(held.agent.status == .blocked)
         #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
     }
