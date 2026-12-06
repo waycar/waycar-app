@@ -495,7 +495,10 @@ When a coordinator splits one change across workers:
   fix it at its cause, red-first. `scripts/ci/flake-hunt-report.py <folder>…`
   reads its downloaded artifacts. Its app lane has no real-SSH fixtures, so
   every fixture suite (shared sshd, tmux, Core, Codex, OpenCode) skips there:
-  it cannot catch a race in one of them.
+  it cannot catch a race in one of them. Its artifacts hold the pass logs
+  only (no xcresult; `Waycar*.ips` only after a crash): `NSLog` lines with a
+  unique prefix in a throwaway commit show up there and in `mac_run`'s full
+  log.
 - `actions/cache` saves only when the whole job passes, so a lane that never
   goes green rebuilds its cache every run: save a costly cache in its own
   `actions/cache/save` step.
