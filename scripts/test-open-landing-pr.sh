@@ -3,7 +3,9 @@
 # Tests scripts/open-landing-pr.sh and scripts/pr-assets.sh against a scratch
 # repository, a local bare "origin" with a recording pre-push hook, and a fake
 # `gh` that keeps pull requests in JSON and merges them with a real merge
-# commit in the bare repository. Nothing here reaches GitHub.
+# commit in the bare repository. gitleaks and trufflehog are stand-ins in a
+# scratch HOME's ~/.local/bin, off PATH, where the scripts must find them.
+# Nothing here reaches GitHub.
 #
 #   scripts/test-open-landing-pr.sh
 
@@ -13,10 +15,10 @@ scripts=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/test-open-landing-pr.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 export FAKE=$T/fake ORIGIN=$T/origin.git WORK=$T/work
-mkdir -p "$FAKE" "$T/bin" "$T/ops/scripts/oss"
+mkdir -p "$FAKE" "$T/bin" "$T/ops/scripts/oss" "$T/home/.local/bin"
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
 export GIT_CONFIG_GLOBAL=$T/gitconfig GIT_CONFIG_NOSYSTEM=1
-export WAYCAR_OPS=$T/ops PATH="$T/bin:$PATH"
+export WAYCAR_OPS=$T/ops PATH="$T/bin:$PATH" HOME=$T/home SCANNERS_LOG=$T/scanners.log
 repo=waycar/waycar-app
 
 cat >"$T/bin/gh" <<'PY'
@@ -149,9 +151,25 @@ chmod +x "$T/bin/gh"
 cat >"$T/ops/scripts/oss/scan.py" <<'PY'
 import pathlib, sys
 open(pathlib.Path(__file__).with_name("ran"), "a").write("ran\n")
-if any("PRIVATE-NAME" in p.read_text() for p in pathlib.Path(sys.argv[1]).iterdir()):
+if any("PRIVATE-NAME" in p.read_text() for p in pathlib.Path(sys.argv[-1]).iterdir()):
     sys.exit("ops scan: private name")
 PY
+
+# gitleaks and trufflehog stand-ins: they log their calls; gitleaks finds a
+# marker word.
+cat >"$T/home/.local/bin/gitleaks" <<'SH'
+#!/bin/sh
+echo "gitleaks $*" >>"$SCANNERS_LOG"
+! grep -rqs GITLEAKS-FINDING "$2"
+SH
+cat >"$T/home/.local/bin/trufflehog" <<'SH'
+#!/bin/sh
+echo "trufflehog $*" >>"$SCANNERS_LOG"
+SH
+chmod +x "$T/home/.local/bin/gitleaks" "$T/home/.local/bin/trufflehog"
+# PATH without any folder that holds a real gitleaks or trufflehog.
+bare_path=$(IFS=:; for d in $PATH; do [ -x "$d/gitleaks" ] || [ -x "$d/trufflehog" ] || printf '%s:' "$d"; done)
+bare_path=${bare_path%:}
 
 git init -q --bare -b main "$ORIGIN"
 git clone -q "$ORIGIN" "$WORK" 2>/dev/null
@@ -218,6 +236,8 @@ check "open pushes main to land/101" [ "$(origin_tip land/101)" = "$c1" ]
 check "the push went through the hook" grep -q "^$c1 refs/heads/land/101$" "$T/hook.log"
 check "the PR has the body" [ "$(pr_field 1 body)" = "$(cat "$body")" ]
 check "the ops scan ran on the text" [ -e "$T/ops/scripts/oss/ran" ]
+check "gitleaks from ~/.local/bin ran on the text" grep -q "^gitleaks dir " "$SCANNERS_LOG"
+check "trufflehog from ~/.local/bin ran on the text" grep -q "^trufflehog filesystem " "$SCANNERS_LOG"
 
 # --- --merge resumes, waits for checks and the review, merges, syncs --------
 base=$(origin_tip main)
@@ -443,6 +463,13 @@ check "the secret scan stops a LAN address" grep -q "failed the secret scan" "$T
 token=$(printf 'gh%s_%s' p abcdefghijklmnopqrstuvwxyz0123456789)
 "$scripts/open-landing-pr.sh" --id 110 --title "fix: $token" --body-file "$body" 2>"$T/err" && status=0 || status=$?
 check "the secret scan reads the title" grep -q "failed the secret scan" "$T/err"
+"$scripts/open-landing-pr.sh" --id 110 --title "fix: GITLEAKS-FINDING" --body-file "$body" 2>"$T/err" && status=0 || status=$?
+check "a gitleaks finding stops it" grep -q "failed the secret scan" "$T/err"
+# 2026-12-06: the agents' PATH lost ~/.local/bin, and every landing skipped
+# both scanners with a note. Without them it stops before anything else.
+HOME=$T/nowhere PATH=$bare_path "$scripts/open-landing-pr.sh" --id 110 --title t --body-file "$body" 2>"$T/err" && status=0 || status=$?
+check "no scanners stops it" [ "$status" = 1 ]
+check "it says which one is missing" grep -q "gitleaks is not installed" "$T/err"
 check "nothing failed text pushed" [ -z "$(origin_tip land/110)" ]
 touch "$T/hook.refuse"
 run --id 110
@@ -463,6 +490,7 @@ check "pr-assets refuses a folder with a slash" bash -c "! '$scripts/pr-assets.s
 cp "$T/shot.png" "$T/$(printf '10.%s.0.5.png' 1)"
 before=$(origin_tip pr-assets)
 check "pr-assets scans the names its URLs show" bash -c "'$scripts/pr-assets.sh' issue-1 '$T/$(printf '10.%s.0.5.png' 1)' 2>&1 | grep -q 'failed the secret scan'"
+check "pr-assets without the scanners refuses" bash -c "HOME='$T/nowhere' PATH='$bare_path' '$scripts/pr-assets.sh' issue-1 '$T/shot.png' 2>&1 | grep -q 'gitleaks and trufflehog not on PATH; --require-external refuses to skip them'"
 check "a refused name pushes nothing" [ "$(origin_tip pr-assets)" = "$before" ]
 url=$("$scripts/pr-assets.sh" --dry-run issue-1 "$T/shot.png" 2>/dev/null | cut -f2)
 dry=$(echo "$url" | cut -d/ -f6)
