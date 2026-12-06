@@ -538,7 +538,8 @@ extension [ConsoleAgent] {
     /// first within each Host (the `stateChangeSeq` comment at the comparator).
     /// `sortAs` maps an Agent to the copy its position is computed from; the
     /// Console passes the snapshot taken when a window opened an Agent, so
-    /// that Agent's own status and recency changes do not move it.
+    /// what opening it causes (Done turning Idle, its recency) does not
+    /// move it.
     func consoleSorted(
         pinRank: (ConsoleAgent) -> Int? = { _ in nil },
         sortAs: (ConsoleAgent) -> ConsoleAgent = { $0 }

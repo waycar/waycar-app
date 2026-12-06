@@ -2546,7 +2546,8 @@ struct ConsoleStoreTests {
         #expect(held.agent.status == .idle)
         #expect(store.indexAgents(holding: held).map(\.id) == [other, open])
 
-        // The open Agent blocks: the hold keeps its Idle place below `other`.
+        // The open Agent blocks. Until the window re-takes its hold for that
+        // (`held(afterStatusChangeOf:)`), it keeps its Idle place below `other`.
         await transport.setSnapshot(
             .fixture(agents: [
                 .fixture(paneID: "w1:p1", status: .blocked, stateChangeSeq: 3),
@@ -2563,6 +2564,65 @@ struct ConsoleStoreTests {
         store.markUnread(try #require(store.agents.first { $0.id == other }))
         held = try #require(store.held(held, afterMarkChangeOn: other))
         #expect(store.indexAgents(holding: held).map(\.id) == [other, open])
+    }
+
+    @Test func theHeldAgentStaysThroughOpeningAndMovesWithItsOwnStatus() async throws {
+        // An iPad split view lists the open Agent beside its terminal for
+        // hours. Opening a Done Agent reads it (herdr turns it Idle), which
+        // must not move its row; a status of its own after that must, or the
+        // row reads Working under the group it was opened in (2026-12-06).
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [
+                .fixture(paneID: "w1:p1", status: .done, stateChangeSeq: 3),
+                .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 2),
+                .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
+            ]))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("the pane subscriptions should settle") {
+            await transport.capturedSubscriptions.last?.contains(
+                .pane(.agentStatusChanged, paneID: "w1:p1")) == true
+                && store.agents.count == 3
+        }
+        let open = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        let done = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p2")
+        let idle = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p3")
+        var held = try #require(store.listedAgent(open))
+        store.markRead(open)
+
+        /// herdr reports `status` for the open Agent; returns the window's
+        /// `held` row after it.
+        func report(
+            _ status: AgentStatus, sequence: Int, holding held: ConsoleAgent
+        ) async throws -> ConsoleAgent {
+            await transport.setSnapshot(
+                .fixture(agents: [
+                    .fixture(paneID: "w1:p1", status: status, stateChangeSeq: sequence),
+                    .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 2),
+                    .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
+                ]))
+            #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: status)) == true)
+            try await waitUntil("the open Agent should report \(status.rawValue)") {
+                store.agents.first { $0.id == open }?.agent.stateChangeSeq == sequence
+            }
+            return try #require(store.held(afterStatusChangeOf: held))
+        }
+
+        // Read on opening: still listed first among the Done Agents.
+        held = try await report(.idle, sequence: 4, holding: held)
+        #expect(held.agent.status == .done)
+        #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
+
+        held = try await report(.working, sequence: 5, holding: held)
+        #expect(held.agent.status == .working)
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
+
+        held = try await report(.blocked, sequence: 6, holding: held)
+        #expect(held.agent.status == .blocked)
+        #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
     }
 
     @Test func markUnreadReportsWhetherTheAgentIsNowMarked() async throws {

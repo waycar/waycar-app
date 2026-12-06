@@ -106,8 +106,9 @@ struct ConsoleView: View {
     @State private var statusFilter: ConsoleStatusFilter = .all
     /// The open Agent as it was when this window opened it. It keeps that
     /// place and Status-pill membership in this window's list until another
-    /// Agent (or none) is opened, so the Agent's own change — opening a Done
-    /// Agent turns it Idle — does not make the list jump.
+    /// Agent (or none) is opened, so what opening it causes — a Done Agent
+    /// turns Idle — does not make the list jump. A status of the Agent's own
+    /// (Working, Blocked, a new Done) re-takes it from the live row.
     @State private var heldAgent: ConsoleAgent?
     /// Client-side Agents search text (#292). It stands in for the Status
     /// pills while open; the Host and Workspace still apply.
@@ -452,6 +453,11 @@ struct ConsoleView: View {
             guard heldAgent?.id != id else { return }
             heldAgent = id.flatMap { console.listedAgent($0) }
             if let id, !isMove { console.markRead(id) }
+        }
+        // The open Agent goes Working, Blocked or Done: list it there, as its
+        // card already shows (`ConsoleStore.held(afterStatusChangeOf:)`).
+        .onChange(of: heldAgent.flatMap { console.listedAgent($0.id)?.herdrStatus }) {
+            heldAgent = console.held(afterStatusChangeOf: heldAgent)
         }
         .environment(\.consoleCommandRegistry, commandRegistry)
         .environment(\.sampleConnect, sampleConnect)

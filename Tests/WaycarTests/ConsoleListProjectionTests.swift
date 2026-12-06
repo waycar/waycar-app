@@ -46,7 +46,7 @@ struct ConsoleListProjectionTests {
 
     // MARK: Held open Agent
 
-    @Test func anOpenedAgentKeepsItsPlaceAndPillWhenItsStatusChanges() {
+    @Test func anOpenedAgentKeepsItsPlaceAndPillWhenOpeningTurnsItIdle() {
         let host = Host.fixture(name: "alpha")
         let blocked = consoleAgent(host: host, paneID: "blocked", status: .blocked)
         let opened = consoleAgent(host: host, paneID: "opened", status: .done)
@@ -69,6 +69,28 @@ struct ConsoleListProjectionTests {
                 workspaceAgents: heldOrder, status: .attention, searchQuery: ""
             ).map(\.agent.paneID) == ["blocked"])
         #expect(ConsoleListProjection.statusCounts(heldOrder, held: opened)[.done] == 1)
+    }
+
+    @Test func theHoldStaysThroughWhatOpeningCausesAndFollowsTheAgentsOwnStatus() {
+        let host = Host.fixture(name: "alpha")
+        func opened(_ status: AgentStatus) -> ConsoleAgent {
+            consoleAgent(host: host, paneID: "opened", status: status)
+        }
+        // Reading a Done Agent turns it Idle: the hold stays.
+        #expect(ConsoleListProjection.held(opened(.done), live: opened(.idle)) == opened(.done))
+        // So does reading one the user marked unread (Idle on the Host).
+        var marked = opened(.idle)
+        marked.display(as: .done)
+        #expect(ConsoleListProjection.held(marked, live: opened(.idle)) == marked)
+        // A status of its own re-takes it, a new Done too.
+        #expect(ConsoleListProjection.held(opened(.unknown), live: opened(.working)) == opened(.working))
+        #expect(ConsoleListProjection.held(opened(.working), live: opened(.blocked)) == opened(.blocked))
+        #expect(ConsoleListProjection.held(opened(.done), live: opened(.blocked)) == opened(.blocked))
+        #expect(ConsoleListProjection.held(opened(.idle), live: opened(.done)) == opened(.done))
+        #expect(ConsoleListProjection.held(marked, live: opened(.working)) == opened(.working))
+        // No live row (a departing one), or none held.
+        #expect(ConsoleListProjection.held(opened(.done), live: nil) == opened(.done))
+        #expect(ConsoleListProjection.held(nil, live: opened(.working)) == nil)
     }
 
     // MARK: Status headings
@@ -140,6 +162,36 @@ struct ConsoleListProjectionTests {
         let rows = ConsoleListProjection.agentRows(apart, headings: true, isPinned: { _ in false })
         #expect(outline(rows) == ["# Working 1", "w1", "# Done 1", "d1", "# Working 1", "w2"])
         #expect(Set(rows.map(\.id)).count == rows.count)
+    }
+
+    /// Opened while Unknown, then Working: re-taken, the open Agent lists,
+    /// heads and counts under Working, not under Other below Idle
+    /// (2026-12-06). Pinned, it stays under Pinned.
+    @Test func anOpenedAgentThatStartsWorkingListsUnderWorking() throws {
+        let host = Host.fixture(name: "alpha")
+        let idle = consoleAgent(host: host, paneID: "idle", status: .idle)
+        let opened = consoleAgent(host: host, paneID: "opened", status: .unknown)
+        let nowWorking = consoleAgent(host: host, paneID: "opened", status: .working)
+        let live = [idle, nowWorking]
+        func rows(held: ConsoleAgent, pinned: Bool = false) -> [String] {
+            let isPinned: (ConsoleAgent) -> Bool = { pinned && $0.id == opened.id }
+            let order = live.consoleSorted(
+                pinRank: { isPinned($0) ? 0 : nil }, sortAs: { $0.id == held.id ? held : $0 })
+            return outline(
+                ConsoleListProjection.agentRows(
+                    order, headings: true, held: held, isPinned: isPinned))
+        }
+
+        #expect(rows(held: opened) == ["# Idle 1", "idle", "# Other 1", "opened"])
+        let held = try #require(ConsoleListProjection.held(opened, live: nowWorking))
+        #expect(rows(held: held) == ["# Working 1", "opened", "# Idle 1", "idle"])
+        let counts = ConsoleListProjection.statusCounts(live, held: held)
+        #expect(counts[.working] == 1)
+        #expect(
+            ConsoleListProjection.visibleAgents(
+                workspaceAgents: live, status: .working, searchQuery: "", held: held
+            ).map(\.agent.paneID) == ["opened"])
+        #expect(rows(held: held, pinned: true) == ["# Pinned 1", "opened", "# Idle 1", "idle"])
     }
 
     @Test func headingsShowOnlyWhereThePillListsSeveralGroups() {
