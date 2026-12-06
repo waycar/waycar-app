@@ -13,7 +13,8 @@
 # PNG only, at most 5 MB each. Text chunks (tEXt, zTXt, iTXt, eXIf, tIME and
 # any other non-image chunk) are stripped first, so the file holds pixels
 # only. The folder and file names, which the URLs show, are scanned as text
-# first. The push is a plain fast-forward through the pre-push hook, whose
+# first, gitleaks and trufflehog included (on PATH or in ~/.local/bin; it
+# fails without them). The push is a plain fast-forward through the pre-push hook, whose
 # leak guard checks file names and the bytes it can read; it cannot read text
 # drawn into the pixels. Screenshots therefore come from the simulator's demo
 # data only, never a real Host, address, name or token: look at every image
@@ -98,9 +99,11 @@ done
 # The names go public in the URLs: the same scans as a PR body.
 mkdir "$tmp/names"
 printf '%s\n' "${names[@]/#/$folder/}" >"$tmp/names/names.txt"
-python3 "$here/secret-scan/scan.py" --no-external "$tmp/names" >&2 || die "the folder or an image name failed the secret scan (above)"
+PATH="$HOME/.local/bin:$PATH"
+export PATH
+python3 "$here/secret-scan/scan.py" --require-external "$tmp/names" >&2 || die "the folder or an image name failed the secret scan (above)"
 if [ -f "$ops/scripts/oss/scan.py" ]; then
-    python3 "$ops/scripts/oss/scan.py" "$tmp/names" >&2 || die "the folder or an image name failed the ops scan (above)"
+    python3 "$ops/scripts/oss/scan.py" --no-external "$tmp/names" >&2 || die "the folder or an image name failed the ops scan (above)"
 fi
 
 # Build the commit with a private index: nothing is checked out. A dry run

@@ -113,7 +113,9 @@ child.
 5. **Pull request.** After a landing, `@ultimate` runs, in the host checkout
    and in the background,
    `scripts/open-landing-pr.sh --id <conversation id> --title <title> --body-file <pr.md> --merge`.
-   It scans the title and body, uploads the screenshots to the `pr-assets`
+   It scans the title and body, with gitleaks and trufflehog (it looks in
+   `~/.local/bin` too, and stops when either is missing rather than skip
+   it), uploads the screenshots to the `pr-assets`
    branch (`scripts/pr-assets.sh`), pushes local `main` to `land/<id>`
    through the pre-push leak guard and opens the PR. Then it waits for a run
    of every workflow the PR's files start (`scripts/landing-workflows.py`),

@@ -9,9 +9,11 @@
 # docs/agents/engineering-workflow.md). Everything local `main` has that
 # <remote>/main lacks goes in one pull request:
 #
-# 1. It scans the title and body for secrets (and private names, when the ops
-#    checkout's scanner is there), uploads the images the body links by a
-#    local path with scripts/pr-assets.sh and points the links at them.
+# 1. It scans the title and body for secrets, with gitleaks and trufflehog
+#    (and for private names, when the ops checkout's scanner is there),
+#    uploads the images the body links by a local path with
+#    scripts/pr-assets.sh and points the links at them. Without gitleaks or
+#    trufflehog (on PATH or in ~/.local/bin) it stops before anything else.
 # 2. It pushes local `main` to `land/<id>`, a plain push through the pre-push
 #    hook's leak guard, and opens the pull request against `main`, or updates
 #    the open one for this id.
@@ -88,6 +90,16 @@ done
 [ -s "$body_file" ] || { echo "open-landing-pr: --body-file must name a non-empty file" >&2; usage; }
 deadline=$(seconds "$deadline")
 [[ $deadline =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ ]] || usage
+
+# Nothing goes public unscanned by gitleaks and trufflehog: the text's scans
+# below, the images' and the pre-push guard all run both, so it stops without
+# one. On the agent host they live in ~/.local/bin, which an agent's PATH may
+# lack.
+PATH="$HOME/.local/bin:$PATH"
+export PATH
+for tool in gitleaks trufflehog; do
+    command -v "$tool" >/dev/null || die "$tool is not installed (looked on PATH and in ~/.local/bin); install it before landing, nothing is pushed unscanned"
+done
 
 branch=land/$id
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/open-landing-pr.XXXXXX")
@@ -203,9 +215,9 @@ printf '%s\n' "$title" >"$tmp/scan/title.txt"
 # An image link is scanned as its file name, which its URL will show.
 for link in "${links[@]+"${links[@]}"}"; do printf '%s\t%s\n' "$link" "${link##*/}"; done >"$tmp/placeholders"
 rewrite_links "$tmp/placeholders" "$tmp/scan/body.md"
-python3 "$here/secret-scan/scan.py" --no-external "$tmp/scan" >&2 || die "the title or body failed the secret scan (above); fix the text"
+python3 "$here/secret-scan/scan.py" --require-external "$tmp/scan" >&2 || die "the title or body failed the secret scan (above); fix the text"
 if [ -f "$ops/scripts/oss/scan.py" ]; then
-    python3 "$ops/scripts/oss/scan.py" "$tmp/scan" >&2 || die "the title or body failed the ops scan (above); fix the text"
+    python3 "$ops/scripts/oss/scan.py" --no-external "$tmp/scan" >&2 || die "the title or body failed the ops scan (above); fix the text"
 fi
 
 body=$tmp/body.md

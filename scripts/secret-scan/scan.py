@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Scan a tree for material that must not be published.
 
-    scan.py [--rules FILE] [--allow FILE] [--no-external] DIR
+    scan.py [--rules FILE] [--allow FILE] [--no-external | --require-external] DIR
     scan.py --inventory [--rules FILE] [--allow FILE] DIR
-    scan.py --commits REV [--exclude REV ...] [--gitleaks-config FILE] [--no-external]
+    scan.py --commits REV [--exclude REV ...] [--gitleaks-config FILE] [--no-external | --require-external]
 
 Checks every text file's content and every file's path in DIR against the
 rules in scan-rules.tsv beside this script (IPv4 ranges, key material and,
@@ -14,7 +14,9 @@ exits 1 when there is any; secrets are redacted. Without --no-external it
 also runs gitleaks (`gitleaks dir`, with DIR/.gitleaks.toml when there is
 one) and trufflehog (`trufflehog filesystem`, skipping the path regexes in
 trufflehog-exclude.txt beside this script) when they are on PATH, and fails
-on their findings.
+on their findings. A missing one is skipped with a note, unless
+--require-external makes it a failure: what maintainers push to the public
+repository is never scanned without both.
 
 --inventory prints, per rule and top-level area, how many hits there are and
 how many of them the allowlist covers (a markdown table), and exits 0.
@@ -290,8 +292,18 @@ def main() -> int:
     parser.add_argument("--allow", type=Path, default=HERE / "scan-allow.tsv")
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--no-external", action="store_true", help="skip gitleaks and trufflehog")
+    parser.add_argument("--require-external", action="store_true",
+                        help="fail, instead of skipping, when gitleaks or trufflehog is not on PATH")
     parser.add_argument("--unused-allow", action="store_true", help="also list allow entries nothing matched")
     args = parser.parse_args()
+    if args.require_external:
+        if args.no_external:
+            parser.error("--require-external and --no-external exclude each other")
+        missing = [tool for tool in ("gitleaks", "trufflehog") if not shutil.which(tool)]
+        if missing:
+            print(f"scan: {' and '.join(missing)} not on PATH; --require-external refuses to skip "
+                  + ("them" if len(missing) > 1 else "it"), file=sys.stderr)
+            return 1
     rules, entries = load_rules(args.rules), load_allow(args.allow)
     findings = 0
     by_rule = defaultdict(int)
