@@ -455,8 +455,10 @@ struct ConsoleView: View {
             if let id, !isMove { console.markRead(id) }
         }
         // The open Agent goes Working, Blocked or Done: list it there, as its
-        // card already shows (`ConsoleStore.held(_:afterStatusChangeFrom:)`).
-        // Opening another Agent is no change of status.
+        // card already shows, and in its place once the resnapshot after the
+        // status delta brings its recency
+        // (`ConsoleStore.held(_:afterStatusChangeFrom:)`). Opening another
+        // Agent is no change of status.
         .onChange(of: heldLiveStatus) { previous, current in
             guard let previous, previous.id == current?.id else { return }
             heldAgent = console.held(heldAgent, afterStatusChangeFrom: previous.status)
@@ -2041,15 +2043,19 @@ struct ConsoleView: View {
         })
     }
 
-    /// The open Agent's live Host status (nil while it is not listed).
+    /// The open Agent's live Host status and recency (nil while it is not
+    /// listed).
     private struct HeldLiveStatus: Equatable {
         let id: ConsoleAgent.ID
         let status: AgentStatus?
+        let sequence: Int?
     }
 
     private var heldLiveStatus: HeldLiveStatus? {
-        heldAgent.map {
-            HeldLiveStatus(id: $0.id, status: console.listedAgent($0.id)?.herdrStatus)
+        heldAgent.map { held in
+            let live = console.listedAgent(held.id)
+            return HeldLiveStatus(
+                id: held.id, status: live?.herdrStatus, sequence: live?.agent.stateChangeSeq)
         }
     }
 

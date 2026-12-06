@@ -862,9 +862,10 @@ final class ConsoleStore {
         return listedAgent(id)
     }
 
-    /// A window's held row after the held Agent's live status changed from
-    /// `was`: re-taken from the live row for a status of the Agent's own,
-    /// kept for the Idle that opening a Done Agent causes
+    /// A window's held row after the held Agent's live status or recency
+    /// changed, its status from `was`: re-taken from the live row for a
+    /// status of the Agent's own and for the recency of the status it is
+    /// held with, kept for the Idle that opening a Done Agent causes
     /// (`ConsoleListProjection.held(_:live:was:)`).
     func held(_ held: ConsoleAgent?, afterStatusChangeFrom was: AgentStatus?) -> ConsoleAgent? {
         ConsoleListProjection.held(held, live: held.flatMap { listedAgent($0.id) }, was: was)

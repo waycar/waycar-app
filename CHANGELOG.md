@@ -15,4 +15,4 @@ Entries reference the issue that motivated them.
 
 - On iPad, the agent you have open now moves to the right group in the list
   when its status changes, for example to Working. Before, it stayed in the
-  group it was in when you opened it.
+  group it was in when you opened it. (#48)
