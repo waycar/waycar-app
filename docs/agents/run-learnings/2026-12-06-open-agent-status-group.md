@@ -10,3 +10,8 @@
 - **Watch out:** watch the open Agent's id with its status. Opening
   another Agent changes the watched value too, and re-taking then (after
   `markRead`) would move a row that was just opened as unread.
+- **Broke:** the PR review found a second gap. A herdr status delta shows
+  the new status before its resnapshot brings `stateChangeSeq`, so a hold
+  re-taken on the delta kept the old recency. Watch the live sequence too,
+  and gate the resnapshot in the test (`gateNextSnapshot`). A test that
+  waits for the sequence first never sees the race.
