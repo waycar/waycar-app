@@ -46,7 +46,7 @@ struct ConsoleListProjectionTests {
 
     // MARK: Held open Agent
 
-    @Test func anOpenedAgentKeepsItsPlaceAndPillWhenItsStatusChanges() {
+    @Test func anOpenedAgentKeepsItsPlaceAndPillWhenOpeningTurnsItIdle() {
         let host = Host.fixture(name: "alpha")
         let blocked = consoleAgent(host: host, paneID: "blocked", status: .blocked)
         let opened = consoleAgent(host: host, paneID: "opened", status: .done)
@@ -69,6 +69,45 @@ struct ConsoleListProjectionTests {
                 workspaceAgents: heldOrder, status: .attention, searchQuery: ""
             ).map(\.agent.paneID) == ["blocked"])
         #expect(ConsoleListProjection.statusCounts(heldOrder, held: opened)[.done] == 1)
+    }
+
+    @Test func theHoldStaysThroughWhatOpeningCausesAndFollowsTheAgentsOwnStatus() {
+        let host = Host.fixture(name: "alpha")
+        func opened(_ status: AgentStatus, seq: Int = 1) -> ConsoleAgent {
+            ConsoleAgent(
+                hostID: host.id, hostName: host.displayName,
+                agent: Agent(.fixture(paneID: "opened", status: status, stateChangeSeq: seq)),
+                workspaceLabel: nil, repositoryCheckout: nil)
+        }
+        func held(
+            _ held: ConsoleAgent?, _ was: AgentStatus?, _ live: ConsoleAgent?
+        ) -> ConsoleAgent? {
+            ConsoleListProjection.held(held, live: live, was: was)
+        }
+        // Reading a Done Agent turns it Idle: the hold stays.
+        #expect(held(opened(.done), .done, opened(.idle, seq: 2)) == opened(.done))
+        // A new Done after that re-takes it, with its new recency.
+        #expect(held(opened(.done), .idle, opened(.done, seq: 3)) == opened(.done, seq: 3))
+        // Marked unread, it is Idle on the Host: reading it changes nothing.
+        var marked = opened(.idle)
+        marked.display(as: .done)
+        #expect(held(marked, .idle, opened(.idle)) == marked)
+        // A status of its own re-takes it.
+        #expect(held(opened(.unknown), .unknown, opened(.working)) == opened(.working))
+        #expect(held(opened(.working), .working, opened(.blocked)) == opened(.blocked))
+        #expect(held(opened(.done), .idle, opened(.blocked)) == opened(.blocked))
+        #expect(held(marked, .idle, opened(.working)) == opened(.working))
+        // The resnapshot after a status delta brings the recency the delta
+        // lacked: a hold listing that status takes it, the opening's does not.
+        #expect(held(opened(.working), .working, opened(.working, seq: 4)) == opened(.working, seq: 4))
+        #expect(held(opened(.done), .idle, opened(.idle, seq: 4)) == opened(.done))
+        #expect(held(marked, .idle, opened(.idle, seq: 4)) == marked)
+        // Listed again after a gap: judged against the held row.
+        #expect(held(opened(.done), nil, opened(.idle)) == opened(.done))
+        #expect(held(opened(.unknown), nil, opened(.working)) == opened(.working))
+        // No live row (a departing one), or none held.
+        #expect(held(opened(.done), .done, nil) == opened(.done))
+        #expect(held(nil, .unknown, opened(.working)) == nil)
     }
 
     // MARK: Status headings
@@ -140,6 +179,36 @@ struct ConsoleListProjectionTests {
         let rows = ConsoleListProjection.agentRows(apart, headings: true, isPinned: { _ in false })
         #expect(outline(rows) == ["# Working 1", "w1", "# Done 1", "d1", "# Working 1", "w2"])
         #expect(Set(rows.map(\.id)).count == rows.count)
+    }
+
+    /// Opened while Unknown, then Working: re-taken, the open Agent lists,
+    /// heads and counts under Working, not under Other below Idle
+    /// (2026-12-06). Pinned, it stays under Pinned.
+    @Test func anOpenedAgentThatStartsWorkingListsUnderWorking() throws {
+        let host = Host.fixture(name: "alpha")
+        let idle = consoleAgent(host: host, paneID: "idle", status: .idle)
+        let opened = consoleAgent(host: host, paneID: "opened", status: .unknown)
+        let nowWorking = consoleAgent(host: host, paneID: "opened", status: .working)
+        let live = [idle, nowWorking]
+        func rows(held: ConsoleAgent, pinned: Bool = false) -> [String] {
+            let isPinned: (ConsoleAgent) -> Bool = { pinned && $0.id == opened.id }
+            let order = live.consoleSorted(
+                pinRank: { isPinned($0) ? 0 : nil }, sortAs: { $0.id == held.id ? held : $0 })
+            return outline(
+                ConsoleListProjection.agentRows(
+                    order, headings: true, held: held, isPinned: isPinned))
+        }
+
+        #expect(rows(held: opened) == ["# Idle 1", "idle", "# Other 1", "opened"])
+        let held = try #require(ConsoleListProjection.held(opened, live: nowWorking, was: .unknown))
+        #expect(rows(held: held) == ["# Working 1", "opened", "# Idle 1", "idle"])
+        let counts = ConsoleListProjection.statusCounts(live, held: held)
+        #expect(counts[.working] == 1)
+        #expect(
+            ConsoleListProjection.visibleAgents(
+                workspaceAgents: live, status: .working, searchQuery: "", held: held
+            ).map(\.agent.paneID) == ["opened"])
+        #expect(rows(held: held, pinned: true) == ["# Pinned 1", "opened", "# Idle 1", "idle"])
     }
 
     @Test func headingsShowOnlyWhereThePillListsSeveralGroups() {

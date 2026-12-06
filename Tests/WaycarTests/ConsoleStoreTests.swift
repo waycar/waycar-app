@@ -2546,7 +2546,9 @@ struct ConsoleStoreTests {
         #expect(held.agent.status == .idle)
         #expect(store.indexAgents(holding: held).map(\.id) == [other, open])
 
-        // The open Agent blocks: the hold keeps its Idle place below `other`.
+        // The open Agent blocks. Until the window re-takes its hold for that
+        // (`held(_:afterStatusChangeFrom:)`), it keeps its Idle place below
+        // `other`.
         await transport.setSnapshot(
             .fixture(agents: [
                 .fixture(paneID: "w1:p1", status: .blocked, stateChangeSeq: 3),
@@ -2563,6 +2565,89 @@ struct ConsoleStoreTests {
         store.markUnread(try #require(store.agents.first { $0.id == other }))
         held = try #require(store.held(held, afterMarkChangeOn: other))
         #expect(store.indexAgents(holding: held).map(\.id) == [other, open])
+    }
+
+    @Test func theHeldAgentStaysThroughOpeningAndMovesWithItsOwnStatus() async throws {
+        // An iPad split view lists the open Agent beside its terminal for
+        // hours. Opening a Done Agent reads it (herdr turns it Idle), which
+        // must not move its row; a status of its own after that must, or the
+        // row reads Working under the group it was opened in (2026-12-06).
+        // A status delta carries no recency: the row takes its place in the
+        // new group only once the resnapshot after it lands (PR #48 review).
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [
+                .fixture(paneID: "w1:p1", status: .done, stateChangeSeq: 2),
+                .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 10),
+                .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
+            ]))
+        let store = makeStore(transports: [host.id: transport])
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitUntil("the pane subscriptions should settle") {
+            await transport.capturedSubscriptions.last?.contains(
+                .pane(.agentStatusChanged, paneID: "w1:p1")) == true
+                && store.agents.count == 3
+        }
+        let open = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        let done = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p2")
+        let idle = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p3")
+        var held = try #require(store.listedAgent(open))
+        store.markRead(open)
+
+        /// herdr reports `status` for the open Agent, a delta and then the
+        /// resnapshot it triggers; returns the window's `held` row after
+        /// each, re-taken as the Console does on every change it watches.
+        func report(
+            _ status: AgentStatus, sequence: Int, holding held: ConsoleAgent
+        ) async throws -> (afterDelta: ConsoleAgent, afterResnapshot: ConsoleAgent) {
+            let was = try #require(store.listedAgent(open)).herdrStatus
+            let resnapshot = ScriptedTransportCallGate()
+            await transport.gateNextSnapshot(using: resnapshot)
+            await transport.setSnapshot(
+                .fixture(agents: [
+                    .fixture(paneID: "w1:p1", status: status, stateChangeSeq: sequence),
+                    .fixture(paneID: "w1:p2", status: .done, stateChangeSeq: 10),
+                    .fixture(paneID: "w1:p3", status: .idle, stateChangeSeq: 1),
+                ]))
+            #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: status)) == true)
+            try await waitUntil("the \(status.rawValue) delta should land while its resnapshot is held") {
+                await resnapshot.entryCount == 1 && store.listedAgent(open)?.herdrStatus == status
+            }
+            let afterDelta = try #require(store.held(held, afterStatusChangeFrom: was))
+            await resnapshot.open()
+            try await waitUntil("the resnapshot should report the open Agent's sequence") {
+                store.agents.first { $0.id == open }?.agent.stateChangeSeq == sequence
+            }
+            let afterResnapshot = try #require(store.held(afterDelta, afterStatusChangeFrom: status))
+            return (afterDelta, afterResnapshot)
+        }
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
+
+        // Read on opening: it keeps its Done place and recency.
+        held = try await report(.idle, sequence: 4, holding: held).afterResnapshot
+        #expect(held.agent.status == .done)
+        #expect(held.agent.stateChangeSeq == 2)
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
+
+        // A new Done: the newest of them once its sequence arrives.
+        var step = try await report(.done, sequence: 11, holding: held)
+        #expect(step.afterDelta.agent.stateChangeSeq == 4, "the delta carries the old recency")
+        #expect(store.indexAgents(holding: step.afterDelta).map(\.id) == [done, open, idle])
+        held = step.afterResnapshot
+        #expect(held.agent.stateChangeSeq == 11)
+        #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
+
+        step = try await report(.working, sequence: 12, holding: held)
+        #expect(step.afterDelta.agent.status == .working)
+        held = step.afterResnapshot
+        #expect(store.indexAgents(holding: held).map(\.id) == [done, open, idle])
+
+        step = try await report(.blocked, sequence: 13, holding: held)
+        held = step.afterResnapshot
+        #expect(held.agent.status == .blocked)
+        #expect(store.indexAgents(holding: held).map(\.id) == [open, done, idle])
     }
 
     @Test func markUnreadReportsWhetherTheAgentIsNowMarked() async throws {

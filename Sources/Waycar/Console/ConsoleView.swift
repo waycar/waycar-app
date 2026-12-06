@@ -106,8 +106,9 @@ struct ConsoleView: View {
     @State private var statusFilter: ConsoleStatusFilter = .all
     /// The open Agent as it was when this window opened it. It keeps that
     /// place and Status-pill membership in this window's list until another
-    /// Agent (or none) is opened, so the Agent's own change — opening a Done
-    /// Agent turns it Idle — does not make the list jump.
+    /// Agent (or none) is opened, so what opening it causes — a Done Agent
+    /// turns Idle — does not make the list jump. A status of the Agent's own
+    /// (Working, Blocked, a new Done) re-takes it from the live row.
     @State private var heldAgent: ConsoleAgent?
     /// Client-side Agents search text (#292). It stands in for the Status
     /// pills while open; the Host and Workspace still apply.
@@ -452,6 +453,15 @@ struct ConsoleView: View {
             guard heldAgent?.id != id else { return }
             heldAgent = id.flatMap { console.listedAgent($0) }
             if let id, !isMove { console.markRead(id) }
+        }
+        // The open Agent goes Working, Blocked or Done: list it there, as its
+        // card already shows, and in its place once the resnapshot after the
+        // status delta brings its recency
+        // (`ConsoleStore.held(_:afterStatusChangeFrom:)`). Opening another
+        // Agent is no change of status.
+        .onChange(of: heldLiveStatus) { previous, current in
+            guard let previous, previous.id == current?.id else { return }
+            heldAgent = console.held(heldAgent, afterStatusChangeFrom: previous.status)
         }
         .environment(\.consoleCommandRegistry, commandRegistry)
         .environment(\.sampleConnect, sampleConnect)
@@ -2031,6 +2041,22 @@ struct ConsoleView: View {
             console.hostStatuses[host.id] == nil
                 ? nil : (host.id, console.moshCapsuleState(for: host.id))
         })
+    }
+
+    /// The open Agent's live Host status and recency (nil while it is not
+    /// listed).
+    private struct HeldLiveStatus: Equatable {
+        let id: ConsoleAgent.ID
+        let status: AgentStatus?
+        let sequence: Int?
+    }
+
+    private var heldLiveStatus: HeldLiveStatus? {
+        heldAgent.map { held in
+            let live = console.listedAgent(held.id)
+            return HeldLiveStatus(
+                id: held.id, status: live?.herdrStatus, sequence: live?.agent.stateChangeSeq)
+        }
     }
 
     /// The store's index less the departing rows already deleted from the

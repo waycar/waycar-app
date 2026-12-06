@@ -10,3 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries reference the issue that motivated them.
 
 ## [Unreleased]
+
+### Fixed
+
+- On iPad, the agent you have open now moves to the right group in the list
+  when its status changes, for example to Working. Before, it stayed in the
+  group it was in when you opened it. (#48)

@@ -491,7 +491,9 @@ When a coordinator splits one change across workers:
   summary lists every failing test and how many passes it failed in; the
   run itself never fails. Treat a test it names like a hosted CI failure:
   fix it at its cause, red-first. `scripts/ci/flake-hunt-report.py <folder>…`
-  reads its downloaded artifacts.
+  reads its downloaded artifacts. Its app lane has no real-SSH fixtures, so
+  every fixture suite (shared sshd, tmux, Core, Codex, OpenCode) skips there:
+  it cannot catch a race in one of them.
 - `actions/cache` saves only when the whole job passes, so a lane that never
   goes green rebuilds its cache every run: save a costly cache in its own
   `actions/cache/save` step.

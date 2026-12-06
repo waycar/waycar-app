@@ -249,8 +249,30 @@ enum ConsoleListProjection {
         return options.first(where: { $0.id == id })?.agents ?? []
     }
 
+    /// The open Agent's held row after its live row changed, its Host
+    /// status going from `was` (nil: not listed; the held row's then) to
+    /// `live`'s. The hold stays through what opening the Agent causes (its
+    /// recency, its unread mark, the Done → Idle of reading a Done Agent)
+    /// and is re-taken from `live` for any other status (Working, Blocked,
+    /// a new Done), so it sorts, heads, counts and filters in its live
+    /// group. With the status unchanged, a hold that already lists it takes
+    /// the live recency: a status delta carries none, and the resnapshot
+    /// after it brings the sequence. Statuses compare as the Host reports
+    /// them, before marks.
+    static func held(
+        _ held: ConsoleAgent?, live: ConsoleAgent?, was: AgentStatus?
+    ) -> ConsoleAgent? {
+        guard let held, let live, live.id == held.id else { return held }
+        let was = was ?? held.herdrStatus
+        let now = live.herdrStatus
+        if was == .done && now == .idle { return held }
+        guard now == was else { return live }
+        let listsLiveStatus = held.herdrStatus == now && held.agent.status == live.agent.status
+        return listsLiveStatus ? live : held
+    }
+
     /// How many of `agents` each Status pill would show. `held` counts under
-    /// the status it was opened with, matching where it is listed;
+    /// the status it is held with, matching where it is listed;
     /// `chatAgentIDs` feeds the Chat pill.
     static func statusCounts(
         _ agents: [ConsoleAgent], held: ConsoleAgent? = nil,
@@ -266,8 +288,8 @@ enum ConsoleListProjection {
     /// The cards on screen. A search replaces the Status filter — the pills
     /// give way to the search field while it is open — so a match is never
     /// hidden behind an unselected Status; the Host and Workspace still
-    /// apply. The open Agent (`held`) is filtered by the status it had when
-    /// opened, so opening a Done card under Needs Attention does not make it
+    /// apply. The open Agent (`held`) is filtered by the status it is held
+    /// with, so opening a Done card under Needs Attention does not make it
     /// vanish as it turns Idle.
     static func visibleAgents(
         workspaceAgents: [ConsoleAgent],
