@@ -174,6 +174,15 @@ Store Connect shows the build, run
 `scripts/asc-distribute-build.py <build>` with the build number it
 printed (the `CURRENT_PROJECT_VERSION` of the release commit).
 
+### Keep the archive
+
+`make archive` writes `build/Waycar.xcarchive` inside the checkout
+publish ran in, and the next archive there overwrites it. It holds the
+release's app and its dSYMs, so keep it: once publish ends, copy it to
+`~/Library/Developer/Xcode/Archives/<date>/Waycar <version> (<build>).xcarchive`,
+where Xcode's Organizer lists it, before that checkout is reused or
+deleted. A throwaway clone takes its archive with it.
+
 ## App Store Connect handoff
 
 `make publish` uploads the build. Staging the App Store version in App
