@@ -1,5 +1,5 @@
 # Task runner for Waycar. Typical flows:
-#   make install                 # build Debug and run it on the connected iPhone
+#   make install                 # build Debug (Swift optimized) and run it on the connected iPhone
 #   make install-ipad            # same, on the connected iPad
 #   make install NOTES=notes.txt # same, with a local What's New (or NOTES=auto)
 #   make install TEAM=<team id>  # same, signed with your own Apple ID (docs/agents/build-to-your-iphone.md)
@@ -49,6 +49,12 @@ BUNDLE_ID ?= com.$(shell printf '%s' '$(TEAM)' | tr '[:upper:]' '[:lower:]').way
 SIGNING_FLAGS = $(if $(TEAM),DEVELOPMENT_TEAM='$(TEAM)' WAYCAR_BUNDLE_ID='$(BUNDLE_ID)' \
 	WAYCAR_APP_ENTITLEMENTS=Sources/Waycar/WaycarSelfBuild.entitlements)
 
+# Device builds stay Debug (DEBUG code, a local What's New) but compile Swift
+# optimized, packages included: unoptimized, the app's hot paths ran 2-19x
+# slower than in an App Store build. Not whole-module, which a Debug build
+# failed to compile with (Swift 6.4.2). Simulator and test builds stay -Onone.
+DEVICE_OPTIMIZATION_FLAGS := SWIFT_OPTIMIZATION_LEVEL=-O
+
 .PHONY: help generate resolve build test test-app test-swiftmosh test-ipad test-ci-app test-ci-package build-device install install-device install-ipad watch-ios-device sim sim-ipad build-sim sim-id sim-status sim-release sim-pool sim-doctor archive check-deployed-installer upload distribute testflight bump publish review-smoke clean check-device check-device-ipad ssh-artifacts verify-ssh-artifacts test-libssh2-patches screenshots
 
 help: ## Show available targets
@@ -71,10 +77,10 @@ resolve: generate ## Resolve pinned Swift packages into .ci/source-packages
 		-clonedSourcePackagesDirPath .ci/source-packages
 
 build: SHELL := /bin/bash
-build: generate ## Build Debug for a physical device without installing
+build: generate ## Build Debug (Swift optimized) for a physical device without installing
 	@mkdir -p $(DERIVED)
 	set -o pipefail; xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug \
-		-destination 'generic/platform=iOS' -derivedDataPath $(DERIVED) $(SIGNING_FLAGS) \
+		-destination 'generic/platform=iOS' -derivedDataPath $(DERIVED) $(SIGNING_FLAGS) $(DEVICE_OPTIMIZATION_FLAGS) \
 		-allowProvisioningUpdates build 2>&1 | tee $(DERIVED)/build.log; build_status=$$?; \
 		$(call actor_isolation_soft_gate,$(DERIVED)/build.log); exit $$build_status
 
@@ -189,7 +195,7 @@ build-device: SHELL := /bin/bash
 build-device: check-device generate
 	@mkdir -p $(DERIVED)
 	set -o pipefail; xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug \
-		-destination 'platform=iOS,id=$(DEVICE)' -derivedDataPath $(DERIVED) $(SIGNING_FLAGS) \
+		-destination 'platform=iOS,id=$(DEVICE)' -derivedDataPath $(DERIVED) $(SIGNING_FLAGS) $(DEVICE_OPTIMIZATION_FLAGS) \
 		$(if $(BUILD_NUMBER),CURRENT_PROJECT_VERSION=$(BUILD_NUMBER)) \
 		-allowProvisioningUpdates -allowProvisioningDeviceRegistration $(ASC_AUTH_FLAGS) build \
 		2>&1 | tee $(DERIVED)/build-device.log; build_status=$$?; \
@@ -197,7 +203,7 @@ build-device: check-device generate
 
 # `NOTES=<file|auto>` bundles a local What's New for this install
 # (scripts/write-local-whats-new.sh) and always restores the committed seed.
-install: check-device ## Build Debug, install on the iPhone, and relaunch it (NOTES=<file|auto> for What's New, TEAM=<id> for your own Apple ID)
+install: check-device ## Build Debug (Swift optimized), install on the iPhone, and relaunch it (NOTES=<file|auto> for What's New, TEAM=<id> for your own Apple ID)
 	@if [ -z "$(NOTES)" ]; then exec $(MAKE) install-device DEVICE="$(DEVICE)"; fi; \
 	trap 'git checkout -- Sources/Waycar/Resources/WhatsNew.json' EXIT; \
 	head=$$(git rev-parse HEAD) \
@@ -214,7 +220,7 @@ install-device: build-device
 check-device-ipad:
 	@test -n "$(DEVICE_IPAD)" || { echo "No physical iPad found; pass DEVICE_IPAD=<device identifier>"; exit 1; }
 
-install-ipad: check-device-ipad ## Build Debug, install on the iPad, and relaunch it
+install-ipad: check-device-ipad ## Build Debug (Swift optimized), install on the iPad, and relaunch it
 	$(MAKE) install DEVICE="$(DEVICE_IPAD)"
 
 watch-ios-device: ## Watch iOS code and install to a connected iPhone/iPad
