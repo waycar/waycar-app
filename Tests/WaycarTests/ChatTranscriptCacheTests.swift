@@ -219,6 +219,41 @@ struct ChatTranscriptCacheTests {
         #expect(reader.messages(for: key(host: dropped)).isEmpty)
     }
 
+    @Test func anUnexpiredCorruptFileSurvivesPruneUntilRead() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let cache = ChatTranscriptCache(directory: directory, now: { start })
+        cache.save([message(1)], for: key())
+        cache.flush()
+        let url = cache.fileURL(for: key())
+        try Data("not json".utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: start], ofItemAtPath: url.path(percentEncoded: false))
+
+        cache.prune(olderThan: .seconds(30 * 24 * 3600))
+        cache.flush()
+        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        // Prune no longer opens fresh files; the read still removes corruption.
+        #expect(ChatTranscriptCache(directory: directory).messages(for: key()).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+    }
+
+    @Test func writtenFileDatesMatchSavedAtIncludingConfirmation() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 1_800_000_000.125)
+        let clock = TestClock(start)
+        let cache = ChatTranscriptCache(directory: directory, now: { clock.now })
+        cache.save([message(1)], for: key())
+        cache.flush()
+        let url = cache.fileURL(for: key())
+        #expect(try modificationDate(url) == start)
+
+        clock.now = start.addingTimeInterval(600)
+        #expect(cache.confirm(key()))
+        cache.flush()
+        #expect(try modificationDate(url) == clock.now)
+        #expect(ChatTranscriptCache(directory: directory).savedAt(for: key()) == clock.now)
+    }
+
     @Test func pruneRemovesStaleFilesAndKeepsFreshOnes() {
         defer { try? FileManager.default.removeItem(at: directory) }
         let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -236,6 +271,7 @@ struct ChatTranscriptCacheTests {
 
         #expect(!FileManager.default.fileExists(
             atPath: cache.fileURL(for: key(pane: "stale")).path(percentEncoded: false)))
+        #expect(cache.messages(for: key(pane: "stale")).isEmpty)
         let reader = ChatTranscriptCache(directory: directory)
         #expect(reader.messages(for: key(pane: "stale")).isEmpty)
         #expect(reader.messages(for: key(pane: "fresh")) == [message(2)])
