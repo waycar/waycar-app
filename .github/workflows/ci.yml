@@ -438,7 +438,7 @@ jobs:
           swift test --package-path Packages/SwiftMosh 2>&1 | tee "$log"
           # Every real-server test must run: <suite>=<test count>.
           status=0
-          for pin in RealMoshServerE2ETests=7 MoshProtocolE2ETests=6; do
+          for pin in RealMoshServerE2ETests=8 MoshProtocolE2ETests=6; do
             suite=${pin%=*} count=${pin#*=}
             summary=$(grep -A1 "Test Suite '$suite' \(passed\|failed\)" "$log" | grep 'Executed' | tail -1)
             echo "$suite: ${summary:-no summary}"

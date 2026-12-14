@@ -316,6 +316,15 @@ taken.
     straightforward implementation retained in the test target, and checks
     authentication rejects altered tags. Existing RFC and AES tests stay.
 
+22. **Measured retransmit floor** (`MoshClientSession`).
+    The initial RTO (600 ms) is no longer also the minimum measured RTO.
+    RTT samples and retransmit scheduling use a fixed `minRtoMs` (50 ms,
+    matching mosh 1.4.0), leaving the initial estimate, maximum and snapshot
+    format unchanged. The real-server regression drops exactly one datagram
+    carrying a keystroke, then types another
+    100 ms later; both must appear on the server's screen in under 550 ms
+    from the loss. With the old floor the measured recovery was 739 ms.
+
 `Tests/SwiftMoshTests/WaycarPatchTests.swift` covers the shutdown state
 (final screen applied, maximum state acked, session ends `.stopped` without a
 failure); the prompt re-ack for a state on a base never received and for a
