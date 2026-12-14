@@ -901,6 +901,13 @@ public actor MoshClientSession {
         pendingOutbound.count
     }
 
+    /// RTT timestamps use the engine's real clock, not the injected session
+    /// clock. Feed the estimator directly so scheduler pauses cannot inflate
+    /// a test's RTT samples. (Waycar patch.)
+    func _testApplyRttSample(_ sample: Double) {
+        applyRttSample(sample)
+    }
+
     func _testReceiveBackoffCount() -> Int {
         receiveBackoffCount
     }

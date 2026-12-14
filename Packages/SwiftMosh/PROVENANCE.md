@@ -320,10 +320,11 @@ taken.
     The initial RTO (600 ms) is no longer also the minimum measured RTO.
     RTT samples and retransmit scheduling use a fixed `minRtoMs` (50 ms,
     matching mosh 1.4.0), leaving the initial estimate, maximum and snapshot
-    format unchanged. The real-server regression drops exactly one datagram
-    carrying a keystroke, then types another
-    100 ms later; both must appear on the server's screen in under 550 ms
-    from the loss. With the old floor the measured recovery was 739 ms.
+    format unchanged.
+    `CoreAndAdapterTests.testMeasuredRetransmitFloorIsIndependentOfInitialRto`
+    pins both timeouts with a manual clock; the real-server regression drops
+    one keystroke datagram, checks recovery and prints the elapsed time (739
+    ms with the old floor, 118-136 ms with this one).
 
 `Tests/SwiftMoshTests/WaycarPatchTests.swift` covers the shutdown state
 (final screen applied, maximum state acked, session ends `.stopped` without a
