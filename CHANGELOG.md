@@ -18,9 +18,9 @@ Entries reference the issue that motivated them.
 
 ### Fixed
 
-- Over mosh, typing no longer freezes for more than half a second when
-  the network drops a keystroke. It now catches up as fast as standard
-  mosh does.
+- Over mosh, typing catches up much sooner when the network drops a
+  keystroke. Before, even a fast connection froze for more than half a
+  second.
 - On iPad, the agent you have open now moves to the right group in the list
   when its status changes, for example to Working. Before, it stayed in the
   group it was in when you opened it. (#48)
