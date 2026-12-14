@@ -15,6 +15,8 @@ Entries reference the issue that motivated them.
 
 - The agent list is much faster with many agents. Each update now does
   about 15 times less work, so the list and search stay smooth.
+- The agent list stays smooth when many agents change at once. It now
+  updates at most once per screen refresh.
 - Long chats open about 6 times faster. A chat shows your newest 40
   messages first, and older ones appear as you scroll up.
 - The spinning Working orb now costs almost nothing to show, so a list

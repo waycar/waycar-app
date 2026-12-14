@@ -8,6 +8,8 @@ import WaycarSSH
 /// cycle, with unchanged inventory. Its first snapshot publishes rows *before*
 /// updating subscriptions; a changed set then requires another acknowledged
 /// stream and applied snapshot. Row counts alone prove neither has finished.
+/// The store helpers wait for the projection, then settle the store's paced
+/// rebuild, so the store shows what the projection holds when they return.
 @MainActor
 func waitForInitialConsoleSync(
     _ store: ConsoleStore, transport: ScriptedTransport, hostID: Host.ID,
@@ -38,6 +40,7 @@ func waitForInitialConsoleSync(
         return await transport.liveSubscriptions == expected
             && projection.liveSnapshotRevision >= (first == expected ? 1 : 2)
     }
+    store.settlePendingRebuild()
 }
 
 /// A Console scope's applied snapshots and the set its rows ask for, taken
@@ -72,6 +75,7 @@ func waitForConsoleResync(
         return await transport.liveSubscriptions == expected
             && projection.liveSnapshotRevision >= mark.revision + snapshots
     }
+    store.settlePendingRebuild()
 }
 
 /// The set a projection's rows ask for: their Agent panes, at the protocol
@@ -121,6 +125,7 @@ func waitForConsoleSync(
         snapshotRevision: snapshotRevision,
         appliedRevision: { consoleSnapshotRevision(store, hostID: hostID, backend: backend) },
         sourceLocation: sourceLocation)
+    store.settlePendingRebuild()
 }
 
 @MainActor

@@ -23,7 +23,8 @@ struct ConsoleStoreTests {
         transports: [Host.ID: ScriptedTransport],
         reconnectPolicy: ReconnectPolicy = Self.fastPolicy,
         pins: PinnedAgentsStore? = nil,
-        summaryRefreshTiming: AgentSummaryRefreshTiming = AgentSummaryRefreshTiming()
+        summaryRefreshTiming: AgentSummaryRefreshTiming = AgentSummaryRefreshTiming(),
+        rebuildPacing: ConsoleRebuildPacing = .screenRefresh
     ) -> ConsoleStore {
         let resolvedPins =
             pins
@@ -35,7 +36,7 @@ struct ConsoleStoreTests {
                 ?? .standard)
         return ConsoleStore(
             snapshotRetryDelay: .milliseconds(10), summaryRefreshTiming: summaryRefreshTiming,
-            pins: resolvedPins, unread: unread
+            pins: resolvedPins, unread: unread, rebuildPacing: rebuildPacing
         ) { host, _, subscriptions in
             EventsSession(
                 subscriptions: subscriptions,
@@ -659,6 +660,50 @@ struct ConsoleStoreTests {
         store.setHosts([])
     }
 
+    @Test func aBurstOfStatusChangesReachesTheListInOneRebuild() async throws {
+        let host = Host.fixture()
+        let panes = (0..<20).map { "w1:p\($0)" }
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: panes.map { .fixture(paneID: $0, status: .idle) }))
+        // Held, so the marker read's landing cannot rebuild mid-burst.
+        let markerRead = ScriptedTransportCallGate()
+        await transport.gateNextChatModeMarkerRead(using: markerRead)
+        let refreshes = ManualRebuildRefreshes()
+        let store = makeStore(transports: [host.id: transport], rebuildPacing: refreshes.pacing)
+        store.setAgentSummaryForeground(false)
+        store.setHosts([host])
+        defer { store.setHosts([]) }
+        await store.resume()
+        try await waitForInitialConsoleSync(
+            store, transport: transport, hostID: host.id, backend: .herdr)
+        // Detection's result rebuilds at once; let it land first.
+        try await waitUntil("backend detection should finish") {
+            store.backendPresences[host.id] != nil
+        }
+        store.settlePendingRebuild()
+        refreshes.refresh()
+        #expect(store.agents.count == 20)
+
+        await transport.setSnapshot(
+            .fixture(agents: panes.map { .fixture(paneID: $0, status: .working) }))
+        for pane in panes {
+            #expect(await transport.emit(.agentStatusChanged(paneID: pane, status: .working)) == true)
+        }
+        let projection = try #require(store.projections[ConsoleScope(hostID: host.id, backend: .herdr)])
+        try await waitUntil("the projection should hold the whole burst") {
+            projection.agentsByPane.count == 20
+                && projection.agentsByPane.values.allSatisfy { $0.agent.status == .working }
+        }
+        // Every change since the last rebuild waits for one refresh.
+        #expect(refreshes.waiting == 1)
+        #expect(store.agents.allSatisfy { $0.agent.status == .idle })
+
+        refreshes.refresh()
+        #expect(store.agents.count == 20)
+        #expect(store.agents.allSatisfy { $0.agent.status == .working })
+        await markerRead.open()
+    }
+
     @Test func statusChangeDuringSnapshotSurvivesTheStaleResponse() async throws {
         let host = Host.fixture()
         let transport = ScriptedTransport(
@@ -705,6 +750,7 @@ struct ConsoleStoreTests {
         try await waitUntil("the stale snapshot response should finish applying") {
             await transport.agentSummaryReads > readsBeforeRace
         }
+        store.settlePendingRebuild()
         #expect(store.agents.first?.agent.status == .blocked)
 
         store.setHosts([])
@@ -2775,6 +2821,7 @@ struct ConsoleStoreTests {
         // Give an incorrectly scheduled success refresh time to reach the transport.
         try await Task.sleep(for: .milliseconds(25))
         #expect(await transport.snapshotFetchCount == before + 1)
+        store.settlePendingRebuild()
         #expect(store.agents.map(\.agent.status) == [.done])
     }
 
@@ -3465,6 +3512,7 @@ struct ConsoleStoreTests {
         try await waitUntil("the post-removal convergence snapshot should start") {
             await convergenceSnapshotGate.entryCount == 1
         }
+        store.settlePendingRebuild()
         #expect(store.agents.first?.repositoryCheckout == agent.repositoryCheckout)
         #expect(store.removedWorktreesByAgent[agent.id] == receipt)
         #expect(
@@ -4147,5 +4195,59 @@ private final class HostCalls: Sendable {
 
     func record(_ id: Host.ID) {
         calls.withLock { $0.append(id) }
+    }
+}
+
+/// Calls the store's paced rebuilds back by hand: until `refresh()`, every
+/// projection change waits.
+@MainActor
+private final class ManualRebuildRefreshes {
+    private var callbacks: [@MainActor @Sendable () -> Void] = []
+
+    var waiting: Int { callbacks.count }
+
+    var pacing: ConsoleRebuildPacing {
+        ConsoleRebuildPacing { [unowned self] refreshed in self.callbacks.append(refreshed) }
+    }
+
+    func refresh() {
+        let due = callbacks
+        callbacks.removeAll()
+        for refreshed in due { refreshed() }
+    }
+}
+
+/// `ConsoleRebuildMachine`: projection changes wait for one refresh.
+@Suite("Console rebuild pacing")
+struct ConsoleRebuildMachineTests {
+    @Test func changesAskForOneRefreshThatRebuildsOnce() {
+        var machine = ConsoleRebuildMachine()
+        #expect(machine.handle(.changed) == [.awaitRefresh(1)])
+        #expect(machine.handle(.changed) == [])
+        #expect(machine.isPending)
+        #expect(machine.handle(.refreshed(1)) == [.rebuild])
+        #expect(!machine.isPending)
+        // The fallback after the frame, or the frame after the fallback.
+        #expect(machine.handle(.refreshed(1)) == [])
+    }
+
+    @Test func aRebuildTheStoreRunsSettlesThePendingOne() {
+        var machine = ConsoleRebuildMachine()
+        _ = machine.handle(.changed)
+        #expect(machine.handle(.rebuilding) == [])
+        #expect(!machine.isPending)
+        #expect(machine.handle(.refreshed(1)) == [])
+        #expect(machine.handle(.changed) == [.awaitRefresh(2)])
+        #expect(machine.handle(.refreshed(1)) == [])
+        #expect(machine.handle(.refreshed(2)) == [.rebuild])
+    }
+
+    @Test func aChangeDuringTheRebuildWaitsForTheNextRefresh() {
+        var machine = ConsoleRebuildMachine()
+        _ = machine.handle(.changed)
+        #expect(machine.handle(.refreshed(1)) == [.rebuild])
+        #expect(machine.handle(.rebuilding) == [])
+        #expect(machine.handle(.changed) == [.awaitRefresh(2)])
+        #expect(machine.isPending)
     }
 }
