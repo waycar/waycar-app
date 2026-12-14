@@ -99,15 +99,18 @@ struct ChatAgentView: View {
                 // (`ChatMessageWindow`); each row only re-renders when its
                 // message changes.
                 VStack(alignment: .leading, spacing: 10) {
-                    // The opening lines sit above the oldest message, so they
-                    // wait until every message shows.
+                    // The greeting is the conversation's first bubble, so it
+                    // waits above the oldest message until every message
+                    // shows. The notices are about the chat now (a terminal
+                    // that failed to open, a refresh that failed, a plugin
+                    // to update) and show whatever the window holds.
                     if !window.hasOlder(in: messages) {
                         greetingBubble
-                        if let launchNotice {
-                            caption(launchNotice)
-                        }
-                        notice
                     }
+                    if let launchNotice {
+                        caption(launchNotice)
+                    }
+                    notice
                     ForEach(window.shown(messages)) { message in
                         ChatMessageRow(
                             message: message, agentName: agentName, loadMedia: loadMedia,

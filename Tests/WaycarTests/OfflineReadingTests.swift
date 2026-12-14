@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Waycar
 
@@ -214,6 +216,60 @@ struct ChatMessageWindowTests {
             before: metrics(offset: -116, height: 15_331), after: metrics(offset: 14_000, height: 16_000))
         #expect(short.offset == 553)
         #expect(short.isNearTop)
+    }
+}
+
+/// A chat's notices are about the chat now: a long transcript shows a failed
+/// refresh or a plugin to update at once, while its history window holds
+/// only the newest page (PR #58 review).
+@MainActor
+@Suite("Chat notices in a long transcript", .serialized)
+struct ChatLongTranscriptNoticeTests {
+    private func hostedLabels(
+        readFailure: any Error, until availability: ChatTranscriptStore.Availability
+    ) async throws -> [String] {
+        let agent = ConsoleAgent(hostID: UUID(), hostName: "Host", agent: Agent(
+            terminalID: "terminal", kind: "claude", title: "Task", status: .idle,
+            workspaceID: "w1", tabID: "w1:t1", paneID: "w1:p1", cwd: "/work", revision: 0),
+            workspaceLabel: nil, repositoryCheckout: nil)
+        let transcript = ChatTranscriptStore(
+            read: { _ in throw readFailure }, readScreen: { "" }, sendKeys: { _ in },
+            initialStatus: .idle, statusUpdates: nil,
+            cachedMessages: transcriptMessages(0..<(3 * ChatMessageWindow.pageSize)),
+            retryDelays: [])
+        let composer = AgentComposerStore(target: "w1:p1") { _ in throw CancellationError() }
+        let view = NavigationStack {
+            ChatAgentView(
+                agent: agent, transcript: transcript, composer: composer, greeting: "Hello",
+                loadMedia: { _ in throw CancellationError() }, onShowTerminal: {})
+        }
+        let controller = UIHostingController(rootView: view)
+        let window = try await makeTestWindow(
+            frame: CGRect(x: 0, y: 0, width: 440, height: 956), rootViewController: controller)
+        defer {
+            transcript.stop()
+            window.isHidden = true
+        }
+        try await waitUntil("the read should fail") { transcript.availability == availability }
+        try await DisplayTickMonitor.shared.waitForTicks(10)
+        let labels = OpenCodeConsoleChatTests.accessibilityLabels(in: try #require(controller.view))
+        // Still the newest page only: the oldest message waits above it.
+        #expect(labels.contains { $0.contains("message \(3 * ChatMessageWindow.pageSize - 1)") })
+        #expect(!labels.contains { $0.contains("message 0") })
+        return labels
+    }
+
+    @Test func aFailedRefreshShowsWhileOlderMessagesWait() async throws {
+        let labels = try await hostedLabels(
+            readFailure: TransportError.timedOut,
+            until: .failed(TransportError.timedOut.presentation.message))
+        #expect(labels.contains("Can't refresh"))
+    }
+
+    @Test func anOutdatedPluginShowsItsUpdateWhileOlderMessagesWait() async throws {
+        let labels = try await hostedLabels(
+            readFailure: ChatTranscriptError.readerUnavailable, until: .pluginOutdated)
+        #expect(labels.contains("Update the Waycar plugin on Host to see replies here."))
     }
 }
 
