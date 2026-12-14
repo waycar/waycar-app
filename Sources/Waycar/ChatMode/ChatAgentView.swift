@@ -64,6 +64,9 @@ struct ChatAgentView: View {
 
     private static let bottomID = "chat-bottom"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// Which messages the stack builds: the newest page, and a page more
+    /// each time a scroll comes to rest near the top.
+    @State private var window = ChatMessageWindow()
 
     var body: some View {
         // A leader chat on a wide screen keeps its branches in sight: a
@@ -84,20 +87,28 @@ struct ChatAgentView: View {
     @ViewBuilder
     private var chat: some View {
         let pending = transcript.pendingMessages(composer.messages)
+        let messages = transcript.messages
         ScrollViewReader { proxy in
             ScrollView {
                 // Not lazy: a lazy stack sizes rows it has not built from
                 // estimates, so a long chat opened at its bottom could land
                 // past the real content and show nothing until a touch made
-                // it lay out again. A chat holds a few hundred messages at
-                // most, and each row only re-renders when its message changes.
+                // it lay out again. Every row it holds is built before the
+                // first frame, so it holds only the newest page at first and
+                // grows a page at a time as the reader scrolls up
+                // (`ChatMessageWindow`); each row only re-renders when its
+                // message changes.
                 VStack(alignment: .leading, spacing: 10) {
-                    greetingBubble
-                    if let launchNotice {
-                        caption(launchNotice)
+                    // The opening lines sit above the oldest message, so they
+                    // wait until every message shows.
+                    if !window.hasOlder(in: messages) {
+                        greetingBubble
+                        if let launchNotice {
+                            caption(launchNotice)
+                        }
+                        notice
                     }
-                    notice
-                    ForEach(transcript.messages) { message in
+                    ForEach(window.shown(messages)) { message in
                         ChatMessageRow(
                             message: message, agentName: agentName, loadMedia: loadMedia,
                             cardActions: cardActions)
@@ -136,6 +147,7 @@ struct ChatAgentView: View {
             // growth stay pinned to the bottom (the iPad's tall viewport
             // otherwise floats a few messages above a sea of empty space).
             .defaultScrollAnchor(.top, for: .alignment)
+            .revealsOlderMessages($window, in: messages)
             .scrollDismissesKeyboard(.interactively)
             .background(Brand.Colors.bg)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -152,7 +164,11 @@ struct ChatAgentView: View {
                 }
                 .background(Brand.Colors.bg)
             }
+            // Only the transcript's own changes follow it down; a reveal
+            // changes the window, never the messages.
             .onChange(of: transcript.messages) { _, _ in scrollToBottom(proxy) }
+            // Another conversation opens with its newest page.
+            .onChange(of: ObjectIdentifier(transcript)) { _, _ in window = ChatMessageWindow() }
             .onChange(of: pending.map(\.id)) { _, _ in scrollToBottom(proxy) }
             .onChange(of: transcript.showsTypingIndicator) { _, _ in scrollToBottom(proxy) }
             .onChange(of: transcript.status) { _, _ in scrollToBottom(proxy) }
@@ -462,6 +478,156 @@ struct ChatAgentView: View {
             RoundedRectangle(cornerRadius: Brand.Radius.bubble, style: .continuous)
                 .strokeBorder(Brand.Colors.blocked.opacity(0.4), lineWidth: 1))
     }
+}
+
+// MARK: - Message window
+
+/// Which of a chat's messages the transcript's stack builds. The stack is
+/// eager (see `ChatAgentView`), so it lays out every row it holds before its
+/// first frame: 300 messages took about 0.65 s on a Mac simulator, against
+/// under 0.1 s for 40. A chat opens with the newest page, and each time a
+/// scroll comes to rest near the top the page above joins it, until every
+/// message shows.
+///
+/// Once older messages show, the window is held by the oldest of them: a
+/// message appended at the bottom joins it and nothing above it moves. Until
+/// then it is the newest page, which follows the newest message. A list that
+/// no longer holds that oldest message (another conversation replaced it)
+/// shows its newest page again.
+struct ChatMessageWindow: Equatable {
+    /// How many messages a chat opens with, and how many each reveal adds.
+    static let pageSize = 40
+
+    /// The oldest message on show once older ones were revealed; nil while
+    /// the window is the newest page.
+    private(set) var oldestShownID: String?
+
+    /// Where the shown messages start in `messages` (oldest first); they
+    /// always run to the newest.
+    func start(in messages: [ChatTranscriptMessage]) -> Int {
+        if let oldestShownID, let index = messages.firstIndex(where: { $0.id == oldestShownID }) {
+            return index
+        }
+        return max(0, messages.count - Self.pageSize)
+    }
+
+    func shown(_ messages: [ChatTranscriptMessage]) -> ArraySlice<ChatTranscriptMessage> {
+        messages[start(in: messages)...]
+    }
+
+    /// Whether older messages wait above the shown ones.
+    func hasOlder(in messages: [ChatTranscriptMessage]) -> Bool {
+        start(in: messages) > 0
+    }
+
+    /// Shows up to a page more above; nothing once every message shows.
+    mutating func revealOlder(in messages: [ChatTranscriptMessage]) {
+        let start = start(in: messages)
+        guard start > 0 else { return }
+        oldestShownID = messages[max(0, start - Self.pageSize)].id
+    }
+
+    /// What a reveal reads from the scroll geometry, in `ScrollGeometry`'s
+    /// terms: the content offset is minus the top inset at the very top, and
+    /// the viewport is the height the content shows in, insets left out.
+    struct ScrollMetrics: Equatable {
+        var offset: CGFloat
+        var insetTop: CGFloat
+        var viewportHeight: CGFloat
+        var contentHeight: CGFloat
+
+        /// Close enough to the top for the page above to be built: within two
+        /// screens of it.
+        var isNearTop: Bool { offset + insetTop < 2 * viewportHeight }
+
+        /// The same place for `ScrollPosition.scrollTo(y:)`, which counts
+        /// from below the top inset.
+        var scrollPositionY: CGFloat { offset + insetTop }
+    }
+
+    /// Where the reader belongs once a page has arrived above: `before` is
+    /// where the reveal began, `after` the content as now laid out. As far
+    /// from the end of the content as before, so every row on screen stays
+    /// where it was.
+    static func restored(before: ScrollMetrics, after: ScrollMetrics) -> ScrollMetrics {
+        var metrics = after
+        metrics.offset = before.offset + (after.contentHeight - before.contentHeight)
+        return metrics
+    }
+}
+
+extension View {
+    /// Shows the page of older messages above `window`'s whenever a scroll of
+    /// this scroll view comes to rest near its top, and keeps what is on
+    /// screen in place as it arrives.
+    func revealsOlderMessages(
+        _ window: Binding<ChatMessageWindow>, in messages: [ChatTranscriptMessage]
+    ) -> some View {
+        modifier(OlderMessagesReveal(window: window, messages: messages))
+    }
+}
+
+/// `revealsOlderMessages`. A page is added only once the scroll is at rest:
+/// under the reader's finger the scroll view keeps its offset as rows arrive
+/// above, so the text being dragged would jump by the page's height. At rest,
+/// the scroll view's bottom anchor would throw the reader to the newest
+/// message instead, so the reveal puts the scroll position back in the update
+/// that lays the rows out, and no frame shows a jump. A reader still near the
+/// top after that gets the next page.
+private struct OlderMessagesReveal: ViewModifier {
+    @Binding var window: ChatMessageWindow
+    let messages: [ChatTranscriptMessage]
+    /// Automatic, so the scroll view's own anchors decide, until a reveal
+    /// puts the reader back.
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var scroll = OlderMessagesRevealScroll()
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onScrollPhaseChange { _, phase in
+                scroll.isMoving = phase != .idle
+                // A reveal whose rows never arrived is not waited for again.
+                if scroll.isMoving { scroll.revealStart = nil }
+                revealIfNearTop()
+            }
+            .onScrollGeometryChange(for: ChatMessageWindow.ScrollMetrics.self) { geometry in
+                ChatMessageWindow.ScrollMetrics(
+                    offset: geometry.contentOffset.y, insetTop: geometry.contentInsets.top,
+                    viewportHeight: geometry.containerSize.height,
+                    contentHeight: geometry.contentSize.height)
+            } action: { _, metrics in
+                scroll.metrics = metrics
+                guard let start = scroll.revealStart, metrics.contentHeight != start.contentHeight
+                else { return }
+                let restored = ChatMessageWindow.restored(before: start, after: metrics)
+                scroll.revealStart = nil
+                scroll.metrics = restored
+                position.scrollTo(y: restored.scrollPositionY)
+                revealIfNearTop()
+            }
+    }
+
+    private func revealIfNearTop() {
+        guard scroll.revealStart == nil, !scroll.isMoving, let metrics = scroll.metrics,
+            metrics.isNearTop, window.hasOlder(in: messages)
+        else { return }
+        scroll.revealStart = metrics
+        window.revealOlder(in: messages)
+    }
+}
+
+/// What `OlderMessagesReveal` follows of its scroll view. It changes on every
+/// scroll frame, so it lives outside SwiftUI's state: following it re-renders
+/// nothing.
+@MainActor
+private final class OlderMessagesRevealScroll {
+    /// The latest geometry, or where a reveal put the reader.
+    var metrics: ChatMessageWindow.ScrollMetrics?
+    /// The reader's finger is down, or the scroll is moving on its own.
+    var isMoving = false
+    /// Where the reveal under way began, until its rows are laid out.
+    var revealStart: ChatMessageWindow.ScrollMetrics?
 }
 
 // MARK: - Pieces
