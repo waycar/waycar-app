@@ -4104,7 +4104,10 @@ final class ConsoleStore {
     /// reports its session the marker either matches it by session or
     /// simply never applies. Deleting the Host's copy is best effort: the
     /// marker refresh deletes it again while the Host still lists it.
-    private func agentsDidClose(_ captures: [ClosedAgentCapture], on scope: ConsoleScope) {
+    private func agentsDidClose(
+        _ captures: [ClosedAgentCapture], on scope: ConsoleScope,
+        replacing previousRows: [String: ConsoleAgent]
+    ) {
         let hostID = scope.hostID
         let running = projections[scope]?.agentsByPane ?? [:]
         let markedRows = captures.map(\.row).filter { row in
@@ -4115,11 +4118,11 @@ final class ConsoleStore {
         // Capture callbacks precede the merge publishing the new inventory:
         // the old thread row still knows the pane whose identity it owned.
         // With a rebuild pending, the links the last one took may predate
-        // the rows this change replaced: take them again, closed rows listed.
-        let linkedPanes = rebuildPace.isPending
-            ? freshServerLinkedPanes(listing: captures.map(\.row)) : serverLinkedPanes
+        // the rows this change replaced: take them again from those rows.
+        let linked = rebuildPace.isPending
+            ? linkedPanes(before: previousRows, on: scope) : serverLinkedPanes
         closedSessions.record(
-            captures.filter { !linkedPanes.contains($0.row.id) }
+            captures.filter { !linked.contains($0.row.id) }
                 .map { $0.withLaunchSession(from: chatMode.marker(for: $0.row.id)) })
         // A plain Agent's saved conversation goes with it; a chat's goes with
         // its marker, below.
@@ -4882,8 +4885,8 @@ final class ConsoleStore {
         }
         projections[scope] = projection
         projection.moshAttach = makeMoshAttach(for: projection)
-        projection.onAgentsClosed = { [weak self] captures in
-            self?.agentsDidClose(captures, on: scope)
+        projection.onAgentsClosed = { [weak self] captures, previousRows in
+            self?.agentsDidClose(captures, on: scope, replacing: previousRows)
         }
         // On a Host running herdr too, tmux connects once herdr's
         // connection settles (#105).
@@ -5661,16 +5664,17 @@ final class ConsoleStore {
         return archived
     }
 
-    /// `serverLinkedPanes` as the rows the projections hold now would make
-    /// it, with `closed` listed in place of whatever replaced them.
-    private func freshServerLinkedPanes(listing closed: [ConsoleAgent]) -> Set<ConsoleAgent.ID> {
-        var rows = Dictionary(
-            projections.values.flatMap { $0.agentsByPane.values }.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first })
-        for row in closed { rows[row.id] = row }
+    /// `serverLinkedPanes` as a rebuild right before `scope`'s change would
+    /// have taken it: every other projection's rows as they are, and
+    /// `scope`'s as they were (`previousRows`).
+    private func linkedPanes(
+        before previousRows: [String: ConsoleAgent], on scope: ConsoleScope
+    ) -> Set<ConsoleAgent.ID> {
+        let rows = projections.filter { $0.key != scope }.values.flatMap { $0.agentsByPane.values }
+            + previousRows.values
         let links = ServerSessionLinks.resolve(
-            Array(rows.values), archived: archivedSessionIDs(), marker: chatMode.marker)
-        return Set(rows.keys).subtracting(links.rows.map(\.id))
+            rows, archived: archivedSessionIDs(), marker: chatMode.marker)
+        return Set(rows.map(\.id)).subtracting(links.rows.map(\.id))
     }
 
     /// Archive pins that gave way to a newer desk session (B-39): the pane is

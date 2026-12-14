@@ -78,7 +78,9 @@ final class HostConsoleProjection {
     /// live snapshot no longer runs (CONTEXT.md **Closed Session**). Called
     /// only from `apply`: a disconnect keeps the last-known rows and a
     /// removed Host's projection just ends, and neither is an Agent closing.
-    var onAgentsClosed: @MainActor ([ClosedAgentCapture]) -> Void = { _ in }
+    /// The second argument is the rows the change replaced.
+    var onAgentsClosed: @MainActor ([ClosedAgentCapture], _ previousRows: [String: ConsoleAgent]) -> Void
+        = { _, _ in }
 
     private struct WorktreeRemovalReceiptRecord {
         let receipt: WorktreeRemovalReceipt
@@ -1288,7 +1290,7 @@ final class HostConsoleProjection {
         let closed = closedAgents(
             since: previousRows, sessions: previousSessions,
             lastSeenRunningAt: previousVerifiedAt, followsGap: followsGap)
-        if !closed.isEmpty { onAgentsClosed(closed) }
+        if !closed.isEmpty { onAgentsClosed(closed, previousRows) }
         publish()
     }
 
@@ -1529,7 +1531,7 @@ final class HostConsoleProjection {
         let closed = closedAgents(
             since: previousRows, sessions: previousSessions,
             lastSeenRunningAt: inventoryVerifiedAt, followsGap: false)
-        if !closed.isEmpty { onAgentsClosed(closed) }
+        if !closed.isEmpty { onAgentsClosed(closed, previousRows) }
         publish()
     }
 

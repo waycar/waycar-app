@@ -63,6 +63,8 @@
                 for await _ in changes.stream { break }
                 changes.continuation.finish()
             }
+            // The summaries land after the rows, at the next refresh.
+            composition.console.settlePendingRebuild()
 
             #expect(composition.console.agents.count == 6)
             #expect(composition.console.agents.first?.agent.status == .blocked)

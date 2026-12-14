@@ -4265,7 +4265,7 @@ private final class HostCalls: Sendable {
 /// Calls the store's paced rebuilds back by hand: until `refresh()`, every
 /// projection change waits.
 @MainActor
-private final class ManualRebuildRefreshes {
+final class ManualRebuildRefreshes {
     private var callbacks: [@MainActor @Sendable () -> Void] = []
 
     var waiting: Int { callbacks.count }

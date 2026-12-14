@@ -259,4 +259,59 @@ struct CodexSessionLinksTests {
         #expect(store.closedSessions.sessions.first?.backend == .codex)
         #expect(store.closedSessions.sessions.first?.session?.value == "t")
     }
+
+    /// A capture while a paced rebuild waits takes the links from the rows
+    /// the snapshot replaced: the folder-linked pane it closed is the
+    /// thread's, even beside a new pane in the same folder.
+    @Test func aPaneClosedWhileARebuildWaitsKeepsItsFolderLink() async throws {
+        let host = Self.host
+        let paneA = AgentInfo.fixture(paneID: "tmux:%1", workspaceID: "app", kind: "codex")
+        let paneB = AgentInfo.fixture(paneID: "tmux:%2", workspaceID: "app", kind: "codex")
+        let terminal = ScriptedTransport(snapshot: .fixture(agents: [paneA]))
+        let codex = ScriptedTransport(snapshot: .fixture(agents: [CodexConsoleChatTests.thread("t", status: .working)]))
+        await terminal.setServerSessionLinkFacts(ServerSessionLinkFacts(commandLines: [paneA.paneID: "codex"]))
+        await codex.setServerSessionLinkFacts(ServerSessionLinkFacts(sessionOrigins: ["t": "user"]))
+        // Held, so a marker read's landing cannot rebuild mid-test.
+        let markerReads = ScriptedTransportCallGate()
+        await terminal.gateNextChatModeMarkerRead(using: markerReads)
+        await codex.gateNextChatModeMarkerRead(using: markerReads)
+        let refreshes = ManualRebuildRefreshes()
+        let defaults = UserDefaults(suiteName: "codex-paced-links-\(UUID())") ?? .standard
+        let store = ConsoleStore(
+            pins: PinnedAgentsStore(defaults: defaults), unread: UnreadAgentsStore(defaults: defaults),
+            closedSessions: ClosedSessionsStore(), chatMode: ChatModeStore(defaults: defaults),
+            rowLayouts: AgentRowLayoutStore(defaults: defaults),
+            backendPreferences: HostBackendPreferences(defaults: defaults),
+            rebuildPacing: refreshes.pacing,
+            makeSession: { _, backend, subscriptions in
+                let transport = backend == .codex ? codex : backend == .tmux ? terminal : ScriptedTransport()
+                return EventsSession(subscriptions: subscriptions, connect: { transport }, keepalive: nil)
+            },
+            detectBackends: { _ in .init(herdr: false, tmuxVersion: "3.4", ultimate: [],
+                codex: .init(version: "0.167.1", path: "/bin/codex", socketPath: "/tmp/codex.sock")) })
+        defer { store.setHosts([]) }
+        store.setHosts([host])
+        await store.resume()
+        try await waitForInitialConsoleSync(
+            store, transport: codex, hostID: host.id, backend: .codex, paneIDs: ["codex:t"])
+        try await waitForInitialConsoleSync(
+            store, transport: terminal, hostID: host.id, backend: .tmux, paneIDs: [paneA.paneID])
+        refreshes.refresh()
+        let thread = try #require(store.agents.first)
+        #expect(store.linkedTerminalAgent(for: thread)?.agent.paneID == paneA.paneID)
+
+        // A status the next refresh would publish, and the snapshot it asks
+        // for: A gone, B new in the same folder.
+        await terminal.setSnapshot(.fixture(agents: [paneB]))
+        await terminal.setServerSessionLinkFacts(ServerSessionLinkFacts(commandLines: [paneB.paneID: "codex"]))
+        #expect(await terminal.emit(.agentStatusChanged(paneID: paneA.paneID, status: .working)))
+        let projection = try #require(store.projections[ConsoleScope(hostID: host.id, backend: .tmux)])
+        try await waitUntil("the snapshot should replace A with B") {
+            projection.agentsByPane[paneA.paneID] == nil && projection.agentsByPane[paneB.paneID] != nil
+        }
+        store.settlePendingRebuild()
+        #expect(store.closedSessions.sessions.isEmpty)
+        #expect(store.linkedTerminalAgent(for: thread)?.agent.paneID == paneB.paneID)
+        await markerReads.open()
+    }
 }
