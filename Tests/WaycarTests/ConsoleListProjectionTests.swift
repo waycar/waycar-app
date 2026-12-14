@@ -44,6 +44,187 @@ struct ConsoleListProjectionTests {
             checkoutPath: path ?? "/src/\(repo)", isLinkedWorktree: isLinkedWorktree)
     }
 
+    // MARK: Body snapshot
+
+    private struct ListFixture {
+        let hosts: [Host]
+        let workspaces: [Host.ID: [ConsoleWorkspace]]
+        let agents: [ConsoleAgent]
+        let held: ConsoleAgent
+        let dropped: Set<ConsoleAgent.ID>
+        let closed: [ClosedSession]
+        let zellij: [ClosedZellijSession]
+        let launches: [QueuedLaunch]
+    }
+
+    private func listFixture() -> ListFixture {
+        let alpha = Host.fixture(name: "alpha")
+        let beta = Host.fixture(name: "beta")
+        let app = ConsoleWorkspace(id: "a-app", label: "App", checkout: checkout(repo: "app"))
+        let feature = ConsoleWorkspace(
+            id: "a-feature", label: "App feature",
+            checkout: checkout(repo: "app", path: "/src/app-feature", isLinkedWorktree: true))
+        let notes = ConsoleWorkspace(id: "a-notes", label: "Notes")
+        let otherApp = ConsoleWorkspace(id: "b-app", label: "App")
+        let held = consoleAgent(host: alpha, paneID: "held", status: .done, in: feature)
+        let dropped = consoleAgent(host: alpha, paneID: "dropped", status: .working, in: notes)
+        let agents = [
+            consoleAgent(host: beta, paneID: "blocked", status: .blocked, in: otherApp),
+            consoleAgent(host: alpha, paneID: "held", status: .idle, in: feature),
+            consoleAgent(host: alpha, paneID: "pinned", status: .working, in: app),
+            consoleAgent(host: alpha, paneID: "closing", status: .done, in: app),
+            dropped,
+            consoleAgent(host: alpha, paneID: "notes", status: .idle, in: notes),
+        ].consoleSorted(
+            pinRank: { $0.agent.paneID == "pinned" ? 0 : nil },
+            sortAs: { $0.id == held.id ? held : $0 })
+        let closed = [
+            ClosedSession.fixture(
+                hostID: alpha.id, agentName: "app-closed", workspaceID: feature.id,
+                workspaceLabel: feature.label),
+            ClosedSession.fixture(
+                hostID: beta.id, hostName: "old beta", agentName: "app-closed",
+                workspaceID: otherApp.id, workspaceLabel: otherApp.label),
+        ]
+        let zellij = [
+            ClosedZellijSession(
+                hostID: beta.id, hostName: beta.displayName,
+                session: ZellijClosedSession(name: "app-layout"))
+        ]
+        let launches = [alpha, beta].map { host in
+            QueuedLaunch(
+                draft: LaunchDraft(
+                    id: UUID(), hostID: host.id,
+                    dispatch: .init(
+                        destination: .existingWorkspace, launch: .agent(.claude), backend: .herdr),
+                    workspaceID: host.id == alpha.id ? feature.id : otherApp.id,
+                    originCwd: nil, name: "app-queued", suggestedName: nil,
+                    userArguments: [], chatMode: false, remembersLaunch: true, isQuickChat: false),
+                state: .waiting, createdAt: Date(timeIntervalSince1970: 1))
+        }
+        return ListFixture(
+            hosts: [alpha, beta],
+            workspaces: [alpha.id: [app, feature, notes], beta.id: [otherApp]],
+            agents: agents, held: held, dropped: [dropped.id],
+            closed: closed, zellij: zellij, launches: launches)
+    }
+
+    /// The view's former derivation, composed from the same individual
+    /// projections. Search replaces Status; without it the held Done row
+    /// still counts and lists as Done even though its live row is Idle.
+    @Test func bodySnapshotMatchesTheFormerDerivation() {
+        let fixture = listFixture()
+        let alpha = fixture.hosts[0]
+        let names = Dictionary(uniqueKeysWithValues: fixture.hosts.map { ($0.id, $0.displayName) })
+        let hostIDs = Set(fixture.hosts.map(\.id))
+        let selectedIDs = Set(fixture.agents.filter {
+            ["held", "pinned", "closing", "dropped"].contains($0.agent.paneID)
+        }.map(\.id))
+        let isChat: (ConsoleAgent) -> Bool = { $0.id == fixture.held.id }
+        let isPinned: (ConsoleAgent) -> Bool = { $0.agent.paneID == "pinned" }
+        let isSelectable: (ConsoleAgent) -> Bool = {
+            $0.backend.hasTerminal && $0.agent.paneID != "closing"
+        }
+        let scopes: [(Host.ID?, ConsoleWorkspaceOption.ID, ConsoleStatusFilter, String)] = [
+            (nil, .all, .attention, "app"),
+            (nil, .all, .attention, ""),
+            (alpha.id, .group(alpha.id, .workspace("a-app")), .all, ""),
+            (nil, .group(alpha.id, .workspace("a-app")), .closed, "app"),
+            (nil, .all, .closed, ""),
+            (nil, .all, .chat, ""),
+        ]
+        for (hostID, workspace, status, query) in scopes {
+            let list = ConsoleListProjection.snapshot(
+                hosts: fixture.hosts, agents: fixture.agents, droppedRows: fixture.dropped,
+                workspacesByHost: fixture.workspaces, hostID: hostID,
+                selectedWorkspaceID: workspace, status: status, searchQuery: query,
+                held: fixture.held, closedSessions: fixture.closed,
+                closedZellijSessions: fixture.zellij, queuedLaunches: fixture.launches,
+                hostNames: names, selectedAgentIDs: selectedIDs,
+                isChatMode: isChat, isPinned: isPinned, isSelectable: isSelectable)
+            let index = fixture.agents.filter { !fixture.dropped.contains($0.id) }
+            let options = ConsoleListProjection.workspaceOptions(
+                hosts: fixture.hosts, agents: index,
+                workspacesByHost: fixture.workspaces, hostID: hostID)
+            let effective = ConsoleListProjection.effectiveWorkspaceID(workspace, in: options)
+            let agents = ConsoleListProjection.workspaceAgents(options: options, selected: workspace)
+            let chatIDs = Set(agents.filter(isChat).map(\.id))
+            let visible = ConsoleListProjection.visibleAgents(
+                workspaceAgents: agents, status: status, searchQuery: query,
+                held: fixture.held, chatAgentIDs: chatIDs)
+            let closed = ConsoleListProjection.scopedClosedSessions(
+                fixture.closed, listedHostIDs: hostIDs, hostID: hostID, workspace: effective,
+                workspacesByHost: fixture.workspaces)
+            let zellij = effective == .all ? fixture.zellij.filter {
+                hostIDs.contains($0.hostID) && (hostID == nil || hostID == $0.hostID)
+            } : []
+            let showsZellij = status == .closed
+                || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let visibleZellij = showsZellij ? zellij.filter {
+                ConsoleSearch.matches(query, in: [$0.session.name, $0.hostName, "Zellij session"])
+            } : []
+            #expect(list.indexAgents == index)
+            #expect(list.workspaceOptions == options)
+            #expect(list.effectiveWorkspaceID == effective)
+            #expect(list.workspaceAgents == agents)
+            #expect(list.chatAgentIDs == chatIDs)
+            #expect(list.visibleAgents == visible)
+            #expect(list.agentListRows == ConsoleListProjection.agentRows(
+                visible,
+                headings: ConsoleListProjection.showsStatusHeadings(status: status, searchQuery: query),
+                held: fixture.held, isPinned: isPinned))
+            #expect(list.statusCounts == ConsoleListProjection.statusCounts(
+                agents, held: fixture.held, chatAgentIDs: chatIDs))
+            #expect(list.scopedClosedSessions == closed)
+            #expect(list.visibleClosedSessions == ConsoleListProjection.visibleClosedSessions(
+                closed, status: status, searchQuery: query, hostNames: names))
+            #expect(list.showsClosedZellijSessions == showsZellij)
+            #expect(list.scopedClosedZellijSessions == zellij)
+            #expect(list.visibleClosedZellijSessions == visibleZellij)
+            #expect(list.visibleQueuedLaunches == ConsoleListProjection.visibleQueuedLaunches(
+                fixture.launches, listedHostIDs: hostIDs, hostID: hostID, workspace: effective,
+                workspacesByHost: fixture.workspaces, status: status, searchQuery: query,
+                hostNames: names))
+            #expect(list.selectableAgents == visible.filter(isSelectable))
+            #expect(list.selectedAgents == visible.filter(isSelectable).filter { selectedIDs.contains($0.id) })
+        }
+    }
+
+    /// Keep the old per-group filter as the oracle: workspace members may
+    /// interleave in the index, including a parent's linked worktrees.
+    @Test func workspaceOptionsMatchTheFormerPerGroupFilter() {
+        let fixture = listFixture()
+        for hostID in [nil, fixture.hosts.first?.id] {
+            let scoped = ConsoleListProjection.scopedAgents(fixture.agents, hostID: hostID)
+            let byHost = Dictionary(grouping: scoped, by: \.hostID)
+            var entries: [(Host, ConsoleWorkspaceGroup)] = []
+            var seen: Set<Host.ID> = []
+            for host in fixture.hosts where hostID == nil || host.id == hostID {
+                guard seen.insert(host.id).inserted, let agents = byHost[host.id] else { continue }
+                for group in ConsoleListProjection.workspaceGroups(
+                    for: agents, workspaces: fixture.workspaces[host.id] ?? [])
+                {
+                    entries.append((host, group))
+                }
+            }
+            var hostsByTitle: [String: Set<Host.ID>] = [:]
+            for (host, group) in entries { hostsByTitle[group.label, default: []].insert(host.id) }
+            let groups = entries.map { host, group in
+                let members = Set((group.agents + group.worktrees.flatMap(\.agents)).map(\.id))
+                let shared = (hostsByTitle[group.label]?.count ?? 0) > 1
+                return ConsoleWorkspaceOption(
+                    id: .group(host.id, group.id),
+                    title: shared ? "\(group.label) · \(host.displayName)" : group.label,
+                    agents: scoped.filter { members.contains($0.id) })
+            }
+            let old = [ConsoleWorkspaceOption(
+                id: .all, title: ConsoleWorkspaceOption.allTitle, agents: scoped)] + groups
+            #expect(ConsoleListProjection.workspaceOptions(
+                hosts: fixture.hosts, agents: fixture.agents,
+                workspacesByHost: fixture.workspaces, hostID: hostID) == old)
+        }
+    }
+
     // MARK: Held open Agent
 
     @Test func anOpenedAgentKeepsItsPlaceAndPillWhenOpeningTurnsItIdle() {

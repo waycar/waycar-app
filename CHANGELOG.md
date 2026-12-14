@@ -11,8 +11,16 @@ Entries reference the issue that motivated them.
 
 ## [Unreleased]
 
+### Changed
+
+- The agent list is much faster with many agents. Each update now does
+  about 15 times less work, so the list and search stay smooth.
+
 ### Fixed
 
+- Over mosh, typing catches up much sooner when the network drops a
+  keystroke. Before, even a fast connection froze for more than half a
+  second.
 - On iPad, the agent you have open now moves to the right group in the list
   when its status changes, for example to Working. Before, it stayed in the
   group it was in when you opened it. (#48)

@@ -125,7 +125,8 @@ variable is ignored. This one command:
 
 - regenerates `Waycar.xcodeproj` from `project.yml` (`git status` may then
   show it changed: expected, never commit it);
-- builds the Debug app signed by that team, under bundle IDs of its own:
+- builds the Debug app, with Swift optimized as in an App Store build,
+  signed by that team, under bundle IDs of its own:
   `com.<team id in lowercase>.waycar` for the app, the same plus
   `.NotificationService`, `.Widgets` and `.watchkitapp` for the extensions
   and the Watch app, and `group.<app's bundle ID>.shared` for the app group;

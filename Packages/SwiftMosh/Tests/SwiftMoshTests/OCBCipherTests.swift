@@ -3,6 +3,41 @@ import XCTest
 @testable import MoshCryptoOCB
 
 final class OCBCipherTests: XCTestCase {
+    func testBatchedOCBMatchesStraightforwardReference() throws {
+        var random = OCBRandom(seed: 0x7253)
+        let edges = [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 4095, 4096]
+        for trial in 0..<256 {
+            let key = random.data(16)
+            let tagLength = 1 + trial % 16
+            let cipher = try OCBCipher(key: key, tagLength: tagLength)
+            let reference = try ReferenceOCBCipher(key: key, tagLength: tagLength)
+            let length = trial < edges.count ? edges[trial] : Int(random.next() % 4097)
+            let plaintext = random.data(length)
+            let adLength = trial < edges.count ? edges[edges.count - 1 - trial] : Int(random.next() % 4097)
+            for sequence in 0..<4 {
+                // Exercise mosh sequence nonces, every legal nonce length,
+                // every tag size, empty AD and full/partial AD blocks.
+                let nonce = sequence.isMultiple(of: 2)
+                    ? OCBNonce.from(messageID: UInt32(trial), sequence: random.next())
+                    : random.data(1 + trial % 15)
+                let ad = sequence < 2 ? Data() : random.data(adLength)
+                let expected = try reference.seal(plaintext: plaintext, nonce: nonce, associatedData: ad)
+                let actual = try cipher.seal(plaintext: plaintext, nonce: nonce, associatedData: ad)
+                XCTAssertEqual(actual, expected, "trial \(trial), sequence \(sequence), length \(length)")
+                XCTAssertEqual(try cipher.open(ciphertext: expected.ciphertext, nonce: nonce,
+                                              tag: expected.tag, associatedData: ad), plaintext)
+                var tampered = actual.tag
+                tampered[tampered.startIndex + sequence % tagLength] ^= 1
+                XCTAssertThrowsError(try cipher.open(ciphertext: actual.ciphertext, nonce: nonce,
+                                                    tag: tampered, associatedData: ad)) {
+                    guard case .authenticationFailed = $0 as? OCBCipherError else {
+                        return XCTFail("Unexpected error: \($0)")
+                    }
+                }
+            }
+        }
+    }
+
     func testNonceAndPrintableKeyUtilities() throws {
         XCTAssertEqual(try OCBNonce.random().count, OCBNonce.recommendedLength)
         XCTAssertEqual(try OCBNonce.random(length: 1).count, 1)
@@ -157,5 +192,20 @@ private extension Data {
             append(UInt8(byte, radix: 16)!)
             index = next
         }
+    }
+}
+
+/// Reproducible randomized equivalence cases (SplitMix64, not key generation).
+private struct OCBRandom: RandomNumberGenerator {
+    var seed: UInt64
+    mutating func next() -> UInt64 {
+        seed &+= 0x9E3779B97F4A7C15
+        var value = seed
+        value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+        value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+        return value ^ (value >> 31)
+    }
+    mutating func data(_ count: Int) -> Data {
+        Data((0..<count).map { _ in UInt8(truncatingIfNeeded: next()) })
     }
 }

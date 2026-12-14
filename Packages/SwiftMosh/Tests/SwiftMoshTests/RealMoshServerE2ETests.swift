@@ -4,8 +4,66 @@ import XCTest
 @testable import MoshBootstrap
 @testable import MoshCore
 import MoshTransport
+import MoshCryptoOCB
+import MoshCompression
+import MoshProtoLite
+import MoshWire
 
 final class RealMoshServerE2ETests: XCTestCase {
+    /// Drop exactly the state carrying "a", then type "b" 100 ms later.
+    /// Both must reach the real server despite the second state's missing base.
+    func testRealMoshServerRecoversOneLostKeystroke() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["SWIFTMOSH_REAL_E2E"] == "1" else {
+            throw XCTSkip("Set SWIFTMOSH_REAL_E2E=1 to run real mosh-server integration tests.")
+        }
+        let connect = try Self.launchLocalMoshServer(environment: env)
+        let serverPID = try XCTUnwrap(connect.serverPID)
+        defer { if Self.isAlive(serverPID) { _ = kill(serverPID, SIGKILL) } }
+        let host = env["SWIFTMOSH_REAL_E2E_HOST"] ?? "127.0.0.1"
+        let link = try OneLostKeystrokeEndpoint(
+            inner: NetworkDatagramEndpoint(
+                remote: UDPTransportEndpointAddress(host: host, port: connect.port)),
+            key: MoshBase64Key(printableKey: connect.key).raw)
+        let session = MoshClientSession(
+            endpoint: MoshEndpoint(host: host, port: connect.port, keyBase64_22: connect.key),
+            config: MoshClientConfig(heartbeatIntervalMs: 60_000),
+            endpointFactory: { _, _ in link },
+            snapshotEncoder: { try JSONEncoder().encode($0) })
+        let display = LossyLinkDisplay()
+        do {
+            try await session.start()
+            try await session.enqueue(.resize(cols: 80, rows: 24))
+            // Establish measured RTT and clear every warm-up state before loss.
+            for i in 0..<8 {
+                let marker = "warm\(i)"
+                try await session.enqueue(.keystrokes(Data((marker + "\n").utf8)))
+                let echoed = await waitUntil { await display.shows(marker, from: session) }
+                XCTAssertTrue(echoed)
+                let acked = await waitUntil { await session._testPendingOutboundCount() == 0 }
+                XCTAssertTrue(acked)
+            }
+            try await session.enqueue(.keystrokes(Data("a".utf8)))
+            let lost = await waitUntil { await link.droppedAtMs != nil }
+            XCTAssertTrue(lost)
+            // Workload timing, not a wait for asynchronous completion.
+            try await Task.sleep(nanoseconds: 100_000_000)
+            try await session.enqueue(.keystrokes(Data("b".utf8)))
+            let recovered = await waitUntil { await display.shows("ab", from: session) }
+            let observed = TransportClock.nowMs()
+            let dropped = await link.droppedAtMs
+            let elapsed = observed - (try XCTUnwrap(dropped))
+            let drops = await link.dropCount
+            XCTAssertTrue(recovered)
+            XCTAssertEqual(drops, 1)
+            print("[lossy-link E2E] one keystroke dropped; both visible after \(elapsed) ms from drop")
+            await session.shutdown()
+        } catch {
+            await session.stop()
+            throw error
+        }
+    }
+
     func testRealMoshServerRepeatedColdRelaunchRecovery() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["SWIFTMOSH_REAL_E2E"] == "1" else {
@@ -511,5 +569,51 @@ private actor DelayedSendDatagramEndpoint: DatagramEndpoint {
 
     func receive() async throws -> TransportDatagram {
         try await inner.receive()
+    }
+}
+
+/// Inspects authenticated client states, dropping only the first single-byte
+/// "a" keystroke. Acks and retries pass through unchanged.
+private actor OneLostKeystrokeEndpoint: DatagramEndpoint {
+    let inner: any DatagramEndpoint
+    let cipher: OCBTransportCipher
+    private(set) var droppedAtMs: UInt64?
+    private(set) var dropCount = 0
+
+    init(inner: any DatagramEndpoint, key: Data) throws {
+        self.inner = inner
+        cipher = try OCBTransportCipher(key: key)
+    }
+
+    func start() async throws { try await inner.start() }
+    func stop() async { await inner.stop() }
+    func receive() async throws -> TransportDatagram { try await inner.receive() }
+
+    func send(_ data: Data) async throws {
+        if droppedAtMs == nil {
+            let opened = try cipher.open(datagram: data)
+            let fragment = try MoshFragment(decoding: Data(opened.plaintext.dropFirst(4)))
+            if fragment.final, fragment.fragmentNumber == 0 {
+                let decoded = try MoshCompressionCodec().decompress(fragment.contents, algorithm: .zlib)
+                let instruction = try TransportInstruction(decoding: decoded)
+                if let diff = instruction.diff {
+                    let message = try UserMessage(decoding: diff)
+                    if message.instructions == [.keystroke(Data("a".utf8))] {
+                        droppedAtMs = TransportClock.nowMs()
+                        dropCount += 1
+                        return
+                    }
+                }
+            }
+        }
+        try await inner.send(data)
+    }
+}
+
+private actor LossyLinkDisplay {
+    private var screen = MoshScreen(cols: 80, rows: 24)
+    func shows(_ text: String, from session: MoshClientSession) async -> Bool {
+        screen.apply(await session.drainHostOps())
+        return screen.rowTexts.contains { $0.contains(text) }
     }
 }
