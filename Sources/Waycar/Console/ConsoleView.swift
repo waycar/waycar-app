@@ -182,8 +182,10 @@ struct ConsoleView: View {
     /// The window-aware entry into navigation; nil outside a scene root.
     @Environment(\.agentSceneRouting) private var sceneRouting
 
-    var body: some View {
-        let list = ConsoleListProjection.snapshot(
+    /// The list values one body pass (or one action, when it runs) reads:
+    /// derived once, never per use.
+    private func listSnapshot() -> ConsoleListSnapshot {
+        ConsoleListProjection.snapshot(
             hosts: consoleHosts,
             agents: console.indexAgents(holding: heldAgent),
             droppedRows: droppedRows,
@@ -205,6 +207,10 @@ struct ConsoleView: View {
                 $0.backend.hasTerminal && console.pendingTabCloses[$0.id] == nil
                     && console.departingRow($0.id) == nil
             })
+    }
+
+    var body: some View {
+        let list = listSnapshot()
         // iPad at regular width slides the Agent over the list
         // (`ConsoleSlideOverLayout`); iPhone keeps a split view, which shows
         // the list beside the Attach terminal at regular width and collapses
@@ -671,12 +677,14 @@ struct ConsoleView: View {
     /// so user navigation and deep links keep one source of truth. In
     /// Selection Mode it reads nothing, so every row tap reaches the setter,
     /// which checks or unchecks the row and opens nothing.
-    private func selectedItem(_ list: ConsoleListSnapshot) -> Binding<ConsoleAgent.ID?> {
+    private var selectedItem: Binding<ConsoleAgent.ID?> {
         Binding(
             get: { multiSelection == nil ? notificationRouter.path.last : nil },
             set: { selection in
                 if multiSelection != nil {
-                    if let selection, list.selectableAgents.contains(where: { $0.id == selection }) {
+                    if let selection,
+                        listSnapshot().selectableAgents.contains(where: { $0.id == selection })
+                    {
                         multiSelection?.toggle(selection)
                     }
                 } else if let selection {
@@ -960,7 +968,7 @@ struct ConsoleView: View {
                 hostSetup
             }
         } else {
-            List(selection: selectedItem(list)) {
+            List(selection: selectedItem) {
                 aiUsageRows
                 agentListBody(surface, list: list)
             }
@@ -1905,10 +1913,12 @@ struct ConsoleView: View {
             moveAvailability: move,
             moveTargets: bulkMoveWorkspaces(move, agents: agents),
             closeCount: agents.count,
-            pin: { applyBulkPin($0, agents: agents) },
-            mark: { applyBulkRead($0, agents: agents) },
-            move: { moveSelection(agents, to: $0) },
-            close: { closeSelection(agents) })
+            // Each action reads the checked Agents as listed when it runs, not
+            // as this pass drew them: a menu left open can outlive a row.
+            pin: { applyBulkPin($0, agents: listSnapshot().selectedAgents) },
+            mark: { applyBulkRead($0, agents: listSnapshot().selectedAgents) },
+            move: { moveSelection(listSnapshot().selectedAgents, to: $0) },
+            close: { closeSelection(listSnapshot().selectedAgents) })
     }
 
     /// Pins the unpinned checked Agents, or unpins them all once every one
