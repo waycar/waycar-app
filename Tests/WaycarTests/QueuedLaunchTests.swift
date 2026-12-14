@@ -487,6 +487,11 @@ struct QueuedLaunchTests {
         try await waitUntil("all three messages should follow the launch") {
             await fixture.transport.agentPromptParams.count == 3
         }
+        // The transport records a prompt before the Composer reads its
+        // answer and deletes that message's record.
+        try await waitUntil("no sent message should be left on the device") {
+            fixture.console.queuedMessageStore.messages(on: hostID).isEmpty
+        }
         #expect(await fixture.transport.agentStarts.count == 1)
         #expect(await fixture.transport.agentPromptParams == [
             AgentPromptParams(target: "w1:pnew", text: "hello"),
@@ -494,7 +499,6 @@ struct QueuedLaunchTests {
             AgentPromptParams(target: "w1:pnew", text: "third /host/staged/image.jpeg"),
         ])
         #expect(await fixture.transport.stageRequests.count == 1)
-        #expect(fixture.console.queuedMessageStore.messages(on: hostID).isEmpty)
         #expect(fixture.launches.launches(on: hostID).isEmpty)
         #expect(fixture.console.queuedLaunches.isEmpty)
         #expect(fixture.console.pendingComposer(for: launch.id) == nil)
@@ -606,12 +610,16 @@ struct QueuedLaunchTests {
         try await waitUntil("the preset should precede the First Message and follow-up") {
             await restored.transport.agentPromptParams.count == 3
         }
+        // The transport records a prompt before the Composer reads its
+        // answer and deletes that message's record.
+        try await waitUntil("no sent message should be left on the device") {
+            restored.console.queuedLaunches.isEmpty
+                && restored.console.queuedMessageStore.messages(on: hostID).isEmpty
+        }
         #expect(await restored.transport.agentStarts.count == 1)
         #expect(await restored.transport.agentPromptParams.map(\.text) == [
             "preset", "first", "follow-up",
         ])
-        #expect(restored.console.queuedLaunches.isEmpty)
-        #expect(restored.console.queuedMessageStore.messages(on: hostID).isEmpty)
         await restored.console.resume()
         #expect(await restored.transport.agentStarts.count == 1)
         #expect(await restored.transport.agentPromptParams.count == 3)
@@ -700,12 +708,16 @@ struct QueuedLaunchTests {
         try await waitUntil("the real-pane Send should follow every pending message") {
             await fixture.transport.agentPromptParams.count == 4
         }
+        // The transport records a prompt before the Composer reads its
+        // answer and deletes that message's record.
+        try await waitUntil("no sent message should be left on the device") {
+            fixture.console.queuedMessageStore.messages(on: hostID).isEmpty
+        }
         #expect(await fixture.transport.agentStarts.count == 1)
         #expect(await fixture.transport.agentPromptParams.map(\.text) == [
             "hello", "second", "third /host/staged/image.jpeg", "fourth",
         ])
         #expect(composer.holdingForLaunch == nil)
-        #expect(fixture.console.queuedMessageStore.messages(on: hostID).isEmpty)
         #expect(fixture.console.queuedLaunches.isEmpty)
     }
 
