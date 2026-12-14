@@ -343,6 +343,72 @@ final class CoreAndAdapterTests: XCTestCase {
         await server.stop()
     }
 
+    func testMeasuredRetransmitFloorIsIndependentOfInitialRto() async throws {
+        let config = MoshClientConfig(
+            sendMinDelayMs: 0,
+            ackIntervalMs: 60_000,
+            networkTimeoutMs: 60_000,
+            initialRtoMs: 600,
+            heartbeatIntervalMs: 60_000,
+            useNetworkCrypto: false
+        )
+        for hasRttSamples in [false, true] {
+            let clock = ManualClock()
+            let (rawClient, rawServer) = await InMemoryDatagramPair.makeLinked()
+            let client = ChaosDatagramEndpoint(base: rawClient)
+            let session = MoshClientSession(
+                endpoint: makeEndpoint(),
+                config: config,
+                endpointFactory: { _, _ in client },
+                snapshotEncoder: defaultSnapshotEncoder,
+                clock: clock.read
+            )
+            let server = TransportEngine(endpoint: rawServer, outgoingDirection: .toClient)
+            do {
+                try await server.start()
+                try await session.start()
+                if hasRttSamples {
+                    // Packet RTTs use the real clock; inject known 5 ms samples
+                    // into the estimator rather than measure scheduler latency.
+                    for _ in 0..<8 { await session._testApplyRttSample(5) }
+                }
+
+                try await session.enqueue(.keystrokes(Data("r".utf8)))
+                let initial = try await receivePayloadEventually(engine: server)
+                let instruction = try decodeInstructionPayload(initial.payload, compressed: true)
+                XCTAssertEqual(instruction.newNum, 1)
+                let initialCount = await client.sentDatagramCount()
+                XCTAssertEqual(initialCount, 1)
+
+                // The server deliberately sends nothing: state 1 stays unacked.
+                // An initial estimate must survive until 600 ms; after low RTT
+                // samples the measured RTO must be floored at exactly 50 ms.
+                let expectedRtoMs: UInt64 = hasRttSamples ? 50 : 600
+                clock.advance(byMs: expectedRtoMs - 1)
+                _ = await session._testRunMaintenanceLoopIteration()
+                let earlyCount = await client.sentDatagramCount()
+                XCTAssertEqual(earlyCount, 1, "no retry before \(expectedRtoMs) ms")
+
+                clock.advance(byMs: 1)
+                _ = await session._testRunMaintenanceLoopIteration()
+                let retransmitted = await waitUntil { await client.sentDatagramCount() == 2 }
+                XCTAssertTrue(retransmitted, "retry due at \(expectedRtoMs) ms")
+                if retransmitted {
+                    let retry = try await receivePayloadEventually(engine: server)
+                    let retriedInstruction = try decodeInstructionPayload(retry.payload, compressed: true)
+                    XCTAssertEqual(retriedInstruction.newNum, instruction.newNum)
+                    XCTAssertEqual(retriedInstruction.diff, instruction.diff)
+                }
+                await session.stop()
+                await server.stop()
+            } catch {
+                await session.stop()
+                await server.stop()
+                throw error
+            }
+        }
+    }
+
     func testRetransmitLimitDoesNotEndSession() async throws {
         var config = MoshClientConfig(
             sendMinDelayMs: 0,
@@ -1332,6 +1398,10 @@ private actor ChaosDatagramEndpoint: DatagramEndpoint {
 
     func droppedSendCount() -> Int {
         droppedSends
+    }
+
+    func sentDatagramCount() -> Int {
+        sendOrdinal
     }
 }
 

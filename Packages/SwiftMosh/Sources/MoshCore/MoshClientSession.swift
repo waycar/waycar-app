@@ -6,6 +6,10 @@ import MoshTransport
 import MoshWire
 
 public actor MoshClientSession {
+    /// (Waycar patch) mosh 1.4.0 MIN_RTO: the measured floor, not the
+    /// conservative initial estimate used before the first RTT sample.
+    private static let minRtoMs: UInt32 = 50
+
     private struct PendingOutboundInstruction: Sendable {
         var stateNum: UInt64
         var payload: Data
@@ -897,6 +901,13 @@ public actor MoshClientSession {
         pendingOutbound.count
     }
 
+    /// RTT timestamps use the engine's real clock, not the injected session
+    /// clock. Feed the estimator directly so scheduler pauses cannot inflate
+    /// a test's RTT samples. (Waycar patch.)
+    func _testApplyRttSample(_ sample: Double) {
+        applyRttSample(sample)
+    }
+
     func _testReceiveBackoffCount() -> Int {
         receiveBackoffCount
     }
@@ -1147,7 +1158,8 @@ public actor MoshClientSession {
         let candidate = srtt + max(10, 4 * rttvar)
         currentRtoMs = min(
             Double(config.maxRtoMs),
-            max(Double(config.initialRtoMs), candidate)
+            // (Waycar patch) Initial is an estimate, not the measured floor.
+            max(Double(Self.minRtoMs), candidate)
         )
     }
 
@@ -1312,7 +1324,8 @@ public actor MoshClientSession {
 
     private func currentRtoClampedMs() -> UInt32 {
         let rounded = UInt32(max(1, Int(currentRtoMs.rounded())))
-        return min(config.maxRtoMs, max(config.initialRtoMs, rounded))
+        // (Waycar patch) Match the floor used when installing RTT samples.
+        return min(config.maxRtoMs, max(Self.minRtoMs, rounded))
     }
 
     private func publishHostOps(_ hostOps: [MoshHostOp]) {

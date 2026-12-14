@@ -303,6 +303,29 @@ taken.
     `connectivity` is now computed from it. Same thresholds, same order
     (timeout before stall), judged only while running: no behaviour change.
 
+21. **Batched OCB** (`AES128`, `OCBCipher`). Two per-key CommonCrypto ECB
+    cryptors retain the key schedules. An `NSLock` shared by value copies
+    guards each whole message (CCCryptors are not documented thread-safe;
+    the lock works on iOS 16 / macOS 13). Immutable L_*, L_$ and L_i values
+    are computed once per key. SIMD blocks replace per-block arrays, and
+    complete message blocks are encrypted/decrypted in one in-place ECB
+    update; associated data is hashed with the same batching. Public APIs,
+    nonce/tag lengths and constant-time authentication are unchanged.
+    `OCBCipherTests` compares randomized messages and associated data through
+    4096 bytes, block edges, nonces and tag lengths against the pre-patch
+    straightforward implementation retained in the test target, and checks
+    authentication rejects altered tags. Existing RFC and AES tests stay.
+
+22. **Measured retransmit floor** (`MoshClientSession`).
+    The initial RTO (600 ms) is no longer also the minimum measured RTO.
+    RTT samples and retransmit scheduling use a fixed `minRtoMs` (50 ms,
+    matching mosh 1.4.0), leaving the initial estimate, maximum and snapshot
+    format unchanged.
+    `CoreAndAdapterTests.testMeasuredRetransmitFloorIsIndependentOfInitialRto`
+    pins both timeouts with a manual clock; the real-server regression drops
+    one keystroke datagram, checks recovery and prints the elapsed time (739
+    ms with the old floor, 118-136 ms with this one).
+
 `Tests/SwiftMoshTests/WaycarPatchTests.swift` covers the shutdown state
 (final screen applied, maximum state acked, session ends `.stopped` without a
 failure); the prompt re-ack for a state on a base never received and for a

@@ -182,7 +182,35 @@ struct ConsoleView: View {
     /// The window-aware entry into navigation; nil outside a scene root.
     @Environment(\.agentSceneRouting) private var sceneRouting
 
+    /// The list values one body pass (or one action, when it runs) reads:
+    /// derived once, never per use.
+    private func listSnapshot() -> ConsoleListSnapshot {
+        ConsoleListProjection.snapshot(
+            hosts: consoleHosts,
+            agents: console.indexAgents(holding: heldAgent),
+            droppedRows: droppedRows,
+            workspacesByHost: console.workspacesByHost,
+            hostID: effectiveHostID,
+            selectedWorkspaceID: selectedWorkspaceID,
+            status: statusFilter,
+            searchQuery: searchText,
+            held: heldAgent,
+            closedSessions: console.closedSessions.listedSessions,
+            closedZellijSessions: console.closedZellijSessions,
+            queuedLaunches: console.queuedLaunches,
+            hostNames: Dictionary(
+                hosts.hosts.map { ($0.id, $0.displayName) }) { first, _ in first },
+            selectedAgentIDs: multiSelection?.ids ?? [],
+            isChatMode: { console.isChatMode($0) },
+            isPinned: { console.pins.isPinned(hostID: $0.hostID, paneID: $0.agent.paneID) },
+            isSelectable: {
+                $0.backend.hasTerminal && console.pendingTabCloses[$0.id] == nil
+                    && console.departingRow($0.id) == nil
+            })
+    }
+
     var body: some View {
+        let list = listSnapshot()
         // iPad at regular width slides the Agent over the list
         // (`ConsoleSlideOverLayout`); iPhone keeps a split view, which shows
         // the list beside the Attach terminal at regular width and collapses
@@ -200,9 +228,9 @@ struct ConsoleView: View {
                 idiom: UIDevice.current.userInterfaceIdiom)
             Group {
                 if presentation.usesSlideOver {
-                    slideOver(presentation)
+                    slideOver(presentation, list: list)
                 } else {
-                    splitView(presentation)
+                    splitView(presentation, list: list)
                 }
             }
             // Side by side, the keyboard belongs to the Agent, which keeps
@@ -471,10 +499,12 @@ struct ConsoleView: View {
         // The Console's plugin row, Agent cards and every Agent detail's
         // Chat Mode notice open the same update sheet through this.
         .environment(\.requestWaycarPluginUpdate, pluginUpdateAction)
-        .focusedSceneValue(\.consoleCommandTarget, commandTarget)
+        .focusedSceneValue(\.consoleCommandTarget, commandTarget(list))
     }
 
-    private func slideOver(_ presentation: ConsoleSplitPresentation) -> some View {
+    private func slideOver(
+        _ presentation: ConsoleSplitPresentation, list: ConsoleListSnapshot
+    ) -> some View {
         let isSidebarVisible = splitVisibility.isSidebarVisible(applying: presentation)
         return ConsoleSlideOverLayout(
             reveal: presentation.sidebarReveal,
@@ -482,7 +512,7 @@ struct ConsoleView: View {
             isSidebarVisible: isSidebarVisible,
             setSidebarVisible: { splitVisibility.setSidebarVisible($0) }
         ) {
-            agentsColumn(pinnedBottomBar: true)
+            agentsColumn(list, pinnedBottomBar: true)
         } detail: {
             detail
         }
@@ -508,12 +538,14 @@ struct ConsoleView: View {
         }
     }
 
-    private func splitView(_ presentation: ConsoleSplitPresentation) -> some View {
+    private func splitView(
+        _ presentation: ConsoleSplitPresentation, list: ConsoleListSnapshot
+    ) -> some View {
         NavigationSplitView(columnVisibility: Binding(
             get: { splitVisibility.visibility },
             set: { splitVisibility.systemDidChangeVisibility($0, presentation: presentation) })
         ) {
-            agentsColumn(pinnedBottomBar: false)
+            agentsColumn(list, pinnedBottomBar: false)
                 // The title still names the column for the back button,
                 // window switcher and VoiceOver, but the heading itself
                 // is not drawn: the filters lead the list.
@@ -552,11 +584,11 @@ struct ConsoleView: View {
     /// moves, and the list keeps a scroll margin of the bar's height so its
     /// last row clears it. The split view keeps the bar in a bottom
     /// safe-area inset, above the home indicator, as before.
-    private func agentsColumn(pinnedBottomBar: Bool) -> some View {
-        content
+    private func agentsColumn(_ list: ConsoleListSnapshot, pinnedBottomBar: Bool) -> some View {
+        content(list)
             .overlay(alignment: .bottom) {
                 if pinnedBottomBar {
-                    consoleBottomBar()
+                    consoleBottomBar(list)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                             pinnedBarHeight = $0
                         }
@@ -567,7 +599,7 @@ struct ConsoleView: View {
                 pinnedBottomBar && !isAwaitingFirstHost ? pinnedBarHeight : 0,
                 for: .scrollContent)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !pinnedBottomBar { consoleBottomBar() }
+                if !pinnedBottomBar { consoleBottomBar(list) }
             }
             // The keyboard belongs to the terminal in the detail. On iPad
             // its safe area (even the shortcut bar a hardware keyboard
@@ -577,23 +609,23 @@ struct ConsoleView: View {
     }
 
     @ViewBuilder
-    private func consoleBottomBar() -> some View {
+    private func consoleBottomBar(_ list: ConsoleListSnapshot) -> some View {
         // Before the first Host its Workspace and New Agent can do
         // nothing, Hosts would repeat the steps on screen, and the
         // steps carry Settings.
         if !isAwaitingFirstHost {
             if multiSelection != nil {
-                selectionActionBar()
+                selectionActionBar(list.selectedAgents)
             } else {
                 ConsoleBottomBar(
                     hosts: consoleHosts,
                     moshStates: moshStates,
                     hostSelection: $hostFilter,
-                    workspaceOptions: workspaceOptions,
+                    workspaceOptions: list.workspaceOptions,
                     tmuxWorkspaceOptionIDs: tmuxWorkspaceOptionIDs,
                     zellijWorkspaceOptionIDs: zellijWorkspaceOptionIDs,
                     workspaceSelection: Binding(
-                        get: { effectiveWorkspaceID },
+                        get: { list.effectiveWorkspaceID },
                         set: { selectedWorkspaceID = $0 }),
                     newAgent: { startAgent() },
                     showHosts: { presentHosts() },
@@ -602,9 +634,9 @@ struct ConsoleView: View {
         }
     }
 
-    private var commandTarget: ConsoleCommandTarget {
+    private func commandTarget(_ list: ConsoleListSnapshot) -> ConsoleCommandTarget {
         // A departing row is leaving: keyboard navigation steps over it.
-        let agents = visibleAgents.lazy
+        let agents = list.visibleAgents.lazy
             .filter { console.departingRow($0.id) == nil }
             .map(\.id)
         let agentIDs = Array(agents)
@@ -650,7 +682,9 @@ struct ConsoleView: View {
             get: { multiSelection == nil ? notificationRouter.path.last : nil },
             set: { selection in
                 if multiSelection != nil {
-                    if let selection, selectableAgents.contains(where: { $0.id == selection }) {
+                    if let selection,
+                        listSnapshot().selectableAgents.contains(where: { $0.id == selection })
+                    {
                         multiSelection?.toggle(selection)
                     }
                 } else if let selection {
@@ -918,8 +952,8 @@ struct ConsoleView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
-        let surface = agentsSurface
+    private func content(_ list: ConsoleListSnapshot) -> some View {
+        let surface = agentsSurface(list)
         if surface == .noHosts {
             if horizontalSizeClass == .regular {
                 // The detail beside the list holds the setup steps.
@@ -936,13 +970,13 @@ struct ConsoleView: View {
         } else {
             List(selection: selectedItem) {
                 aiUsageRows
-                agentListBody(surface)
+                agentListBody(surface, list: list)
             }
             // Outside the List on purpose: a section header is a UIKit-hosted
             // supplementary view that drops the search morph's animation and
             // swaps its content a beat late.
             .safeAreaInset(edge: .top, spacing: 0) {
-                listHeader
+                listHeader(list)
                     // The column's bottom margin is the List's, for the
                     // pinned bar; the pills' horizontal scroller takes none.
                     .contentMargins(.bottom, 0, for: .scrollContent)
@@ -955,12 +989,12 @@ struct ConsoleView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             // A live snapshot replacing last-known rows removes the panes
             // that are gone; animate that rather than snapping rows away.
-            .animation(reduceMotion ? nil : .snappy, value: visibleAgents.map(\.id))
-            .animation(reduceMotion ? nil : .snappy, value: visibleClosedSessions.map(\.id))
+            .animation(reduceMotion ? nil : .snappy, value: list.visibleAgents.map(\.id))
+            .animation(reduceMotion ? nil : .snappy, value: list.visibleClosedSessions.map(\.id))
             // A Queued Launch arrives, changes state, and leaves as its
             // Agent's own row comes in.
-            .animation(reduceMotion ? nil : .snappy, value: visibleQueuedLaunches.map(\.id))
-            .animation(reduceMotion ? nil : .snappy, value: visibleQueuedLaunches.map(\.state))
+            .animation(reduceMotion ? nil : .snappy, value: list.visibleQueuedLaunches.map(\.id))
+            .animation(reduceMotion ? nil : .snappy, value: list.visibleQueuedLaunches.map(\.state))
             // A poll that adds a provider, a first report or a failure
             // grows or shrinks the AI Usage card; animate that too.
             .animation(reduceMotion ? nil : .snappy, value: aiUsageLayoutKey)
@@ -972,7 +1006,7 @@ struct ConsoleView: View {
             }
             // A checked Agent that leaves the list (closed, filtered away)
             // leaves the selection.
-            .onChange(of: selectableAgents.map(\.id)) { _, ids in
+            .onChange(of: list.selectableAgents.map(\.id)) { _, ids in
                 multiSelection?.prune(keeping: Set(ids))
             }
             .onScrollPhaseChange { _, phase in
@@ -1033,8 +1067,8 @@ struct ConsoleView: View {
                     catch { closedSessionResumeError = error.localizedDescription }
                 }
             })
-            .task(id: showsClosedZellijSessions) {
-                if showsClosedZellijSessions { await console.refreshClosedZellijSessions() }
+            .task(id: list.showsClosedZellijSessions) {
+                if list.showsClosedZellijSessions { await console.refreshClosedZellijSessions() }
             }
             .quietCancelAlert("Could Not Resume Session", isPresented: closedSessionResumeErrorPresented) {
                 Button("OK", role: .cancel) { closedSessionResumeError = nil }
@@ -1098,11 +1132,13 @@ struct ConsoleView: View {
     /// why there are none. The header stays either way, so the Host picker
     /// and search remain reachable from an empty list.
     @ViewBuilder
-    private func agentListBody(_ surface: ConsoleAgentsSurface) -> some View {
+    private func agentListBody(
+        _ surface: ConsoleAgentsSurface, list: ConsoleListSnapshot
+    ) -> some View {
         switch surface {
         case .noHosts, .rows:
-            hostIssueAndQueuedLaunchRows
-            let rows = agentListRows
+            hostIssueAndQueuedLaunchRows(list)
+            let rows = list.agentListRows
             ForEach(rows) { row in
                 switch row {
                 case .heading(let heading):
@@ -1113,17 +1149,17 @@ struct ConsoleView: View {
             }
             // Alone (the Closed pill) they need no header; beside Agents (a
             // search) they follow every Agent in their own section.
-            if visibleAgents.isEmpty {
-                ForEach(visibleClosedSessions) { session in
+            if list.visibleAgents.isEmpty {
+                ForEach(list.visibleClosedSessions) { session in
                     closedSessionRow(session)
                 }
-                ForEach(visibleClosedZellijSessions) { zellijClosedRow($0) }
-            } else if !visibleClosedSessions.isEmpty || !visibleClosedZellijSessions.isEmpty {
+                ForEach(list.visibleClosedZellijSessions) { zellijClosedRow($0) }
+            } else if !list.visibleClosedSessions.isEmpty || !list.visibleClosedZellijSessions.isEmpty {
                 Section {
-                    ForEach(visibleClosedSessions) { session in
+                    ForEach(list.visibleClosedSessions) { session in
                         closedSessionRow(session)
                     }
-                    ForEach(visibleClosedZellijSessions) { zellijClosedRow($0) }
+                    ForEach(list.visibleClosedZellijSessions) { zellijClosedRow($0) }
                 } header: {
                     Text("Closed")
                         .font(.subheadline.weight(.semibold))
@@ -1194,8 +1230,8 @@ struct ConsoleView: View {
     /// a launch waiting for an offline Host sits right under the row that
     /// says it is offline.
     @ViewBuilder
-    private var hostIssueAndQueuedLaunchRows: some View {
-        let launches = visibleQueuedLaunches
+    private func hostIssueAndQueuedLaunchRows(_ list: ConsoleListSnapshot) -> some View {
+        let launches = list.visibleQueuedLaunches
         if launches.isEmpty {
             hostIssueRows
         } else {
@@ -1259,12 +1295,12 @@ struct ConsoleView: View {
     /// a field that pushes the pills off to the trailing edge; closing it
     /// pulls them back. Host and Workspace live in the bottom bar with the
     /// other controls. Selection Mode adds its own row on top.
-    private var listHeader: some View {
+    private func listHeader(_ list: ConsoleListSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if multiSelection != nil {
-                selectionHeaderRow
+                selectionHeaderRow(list)
             }
-            filterRow
+            filterRow(list)
         }
         .modifier(ConsoleListHeaderInsets(rowHeight: Self.searchIconSize))
         // The pushed pills leave at the column's edge, not the screen's.
@@ -1275,7 +1311,7 @@ struct ConsoleView: View {
     /// The search icon and the Status pills. In Selection Mode a closed
     /// search steps aside so the pills lead; an open one stays, since its
     /// text still filters the rows Select All checks.
-    private var filterRow: some View {
+    private func filterRow(_ list: ConsoleListSnapshot) -> some View {
         let showsSearch = multiSelection == nil || isSearchPresented
         return ZStack(alignment: .leading) {
             // First, so VoiceOver and keyboard focus reach it before the pills.
@@ -1284,11 +1320,10 @@ struct ConsoleView: View {
                     .zIndex(1)
             }
             ConsoleStatusPillBar(
-                counts: ConsoleListProjection.statusCounts(
-                    workspaceAgents, held: heldAgent, chatAgentIDs: chatAgentIDs),
+                counts: list.statusCounts,
                 selection: statusFilter,
                 onSelect: selectStatus,
-                closedCount: scopedClosedSessions.count + scopedClosedZellijSessions.count)
+                closedCount: list.scopedClosedSessions.count + list.scopedClosedZellijSessions.count)
             .padding(.leading, showsSearch ? Self.searchIconSize + 8 : 0)
             // Glued to the capsule's trailing edge as it grows and shrinks.
             .offset(x: isSearchPresented ? max(0, headerRowWidth - Self.searchIconSize) : 0)
@@ -1306,8 +1341,8 @@ struct ConsoleView: View {
     /// Select All checks every Agent the filters show, the count sits in
     /// the middle, and Done leaves. Plain text, not the accent: the mode
     /// is a quiet one.
-    private var selectionHeaderRow: some View {
-        let selectable = selectableAgents.map(\.id)
+    private func selectionHeaderRow(_ list: ConsoleListSnapshot) -> some View {
+        let selectable = list.selectableAgents.map(\.id)
         return HStack(spacing: 0) {
             Button("Select All") { multiSelection?.selectAll(selectable) }
                 .padding(.horizontal, 8)
@@ -1317,7 +1352,7 @@ struct ConsoleView: View {
                 .opacity(selectable.isEmpty ? 0.4 : 1)
                 .hoverEffect(.highlight)
             Spacer(minLength: 8)
-            Text("\(selectedAgents.count) Selected")
+            Text("\(list.selectedAgents.count) Selected")
                 .font(.headline)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -1864,25 +1899,8 @@ struct ConsoleView: View {
         }
     }
 
-    /// The listed Agents Selection Mode can check: a row whose Close is
-    /// counting down or already sent is spoken for.
-    private var selectableAgents: [ConsoleAgent] {
-        visibleAgents.filter {
-            $0.backend.hasTerminal
-                && console.pendingTabCloses[$0.id] == nil && console.departingRow($0.id) == nil
-        }
-    }
-
-    /// The checked Agents as listed now, in list order: what every bulk
-    /// action acts on.
-    private var selectedAgents: [ConsoleAgent] {
-        guard let multiSelection else { return [] }
-        return selectableAgents.filter { multiSelection.contains($0.id) }
-    }
-
     /// Selection Mode's bar, standing where the bottom bar stands.
-    private func selectionActionBar() -> some View {
-        let agents = selectedAgents
+    private func selectionActionBar(_ agents: [ConsoleAgent]) -> some View {
         let move = ConsoleBulkActions.moveAvailability(for: agents)
         return ConsoleSelectionActionBar(
             pinAction: ConsoleBulkActions.pinAction(for: agents) {
@@ -1895,18 +1913,20 @@ struct ConsoleView: View {
             moveAvailability: move,
             moveTargets: bulkMoveWorkspaces(move, agents: agents),
             closeCount: agents.count,
-            pin: { applyBulkPin($0) },
-            mark: { applyBulkRead($0) },
-            move: { moveSelection(to: $0) },
-            close: { closeSelection() })
+            // Each action reads the checked Agents as listed when it runs, not
+            // as this pass drew them: a menu left open can outlive a row.
+            pin: { applyBulkPin($0, agents: listSnapshot().selectedAgents) },
+            mark: { applyBulkRead($0, agents: listSnapshot().selectedAgents) },
+            move: { moveSelection(listSnapshot().selectedAgents, to: $0) },
+            close: { closeSelection(listSnapshot().selectedAgents) })
     }
 
     /// Pins the unpinned checked Agents, or unpins them all once every one
     /// is pinned. Selection Mode stays for the next action. Pinning goes
     /// bottom-up, since each pin lands on top of the pinned rows, so the
     /// newly pinned rows keep their listed order.
-    private func applyBulkPin(_ action: ConsoleBulkPinAction) {
-        let agents = action == .pin ? Array(selectedAgents.reversed()) : selectedAgents
+    private func applyBulkPin(_ action: ConsoleBulkPinAction, agents: [ConsoleAgent]) {
+        let agents = action == .pin ? Array(agents.reversed()) : agents
         for agent in agents {
             let pinned = console.pins.isPinned(hostID: agent.hostID, paneID: agent.agent.paneID)
             guard pinned == (action == .unpin) else { continue }
@@ -1916,8 +1936,8 @@ struct ConsoleView: View {
 
     /// Marks the checked Agents read or unread, each only where that mark
     /// applies, as the context menu would one at a time.
-    private func applyBulkRead(_ action: ConsoleBulkReadAction) {
-        for agent in selectedAgents {
+    private func applyBulkRead(_ action: ConsoleBulkReadAction, agents: [ConsoleAgent]) {
+        for agent in agents {
             switch action {
             case .markRead:
                 guard console.unread.isMarkedUnread(agent.id) else { continue }
@@ -1943,8 +1963,8 @@ struct ConsoleView: View {
 
     /// Moves every checked Agent not already there into `workspace`, one
     /// `pane.move` each, then leaves Selection Mode.
-    private func moveSelection(to workspace: ConsoleWorkspace) {
-        for agent in selectedAgents where agent.agent.workspaceID != workspace.id {
+    private func moveSelection(_ agents: [ConsoleAgent], to workspace: ConsoleWorkspace) {
+        for agent in agents where agent.agent.workspaceID != workspace.id {
             moveAgent(agent, to: workspace)
         }
         endSelection()
@@ -1954,8 +1974,7 @@ struct ConsoleView: View {
     /// row slides aside over its draining undo disc, and a tap on one undoes
     /// that one alone. Then Selection Mode ends. VoiceOver hears one
     /// announcement for them all, not one per row.
-    private func closeSelection() {
-        let agents = selectedAgents
+    private func closeSelection(_ agents: [ConsoleAgent]) {
         bulkClosingRows = Set(agents.map(\.id))
         for agent in agents {
             console.scheduleTabClose(agent)
@@ -2012,13 +2031,13 @@ struct ConsoleView: View {
         }
     }
 
-    private var agentsSurface: ConsoleAgentsSurface {
+    private func agentsSurface(_ list: ConsoleListSnapshot) -> ConsoleAgentsSurface {
         ConsoleAgentsSurface(
             hostCount: hosts.hosts.count,
             enabledHostCount: consoleHosts.count,
             filteredHostName: effectiveHostID == nil ? nil : filteredHostName,
-            filteredAgentCount: visibleAgents.count + visibleClosedSessions.count + visibleClosedZellijSessions.count
-                + visibleQueuedLaunches.count,
+            filteredAgentCount: list.visibleAgents.count + list.visibleClosedSessions.count
+                + list.visibleClosedZellijSessions.count + list.visibleQueuedLaunches.count,
             // A plugin row is no reason to list: the empty states keep their
             // say and show it above them.
             visibleIssueCount: visibleHostIssues.count(where: { !$0.isPluginRow }),
@@ -2059,23 +2078,6 @@ struct ConsoleView: View {
         }
     }
 
-    /// The store's index less the departing rows already deleted from the
-    /// List, so the Workspace menu, Status counts, and empty states change
-    /// with the delete, not when the store stops listing the rows.
-    private var indexAgents: [ConsoleAgent] {
-        let listed = console.indexAgents(holding: heldAgent)
-        guard !droppedRows.isEmpty else { return listed }
-        return listed.filter { !droppedRows.contains($0.id) }
-    }
-
-    private var workspaceOptions: [ConsoleWorkspaceOption] {
-        ConsoleListProjection.workspaceOptions(
-            hosts: consoleHosts,
-            agents: indexAgents,
-            workspacesByHost: console.workspacesByHost,
-            hostID: effectiveHostID)
-    }
-
     /// Workspace menu entries owned by tmux, on Hosts that list both
     /// backends; nothing on herdr-only and tmux-only Hosts.
     private var tmuxWorkspaceOptionIDs: Set<ConsoleWorkspaceOption.ID> {
@@ -2098,32 +2100,6 @@ struct ConsoleView: View {
         return ids
     }
 
-    private var effectiveWorkspaceID: ConsoleWorkspaceOption.ID {
-        ConsoleListProjection.effectiveWorkspaceID(selectedWorkspaceID, in: workspaceOptions)
-    }
-
-    /// Host and Workspace applied; the Status pills count from this.
-    private var workspaceAgents: [ConsoleAgent] {
-        ConsoleListProjection.workspaceAgents(
-            options: workspaceOptions, selected: selectedWorkspaceID)
-    }
-
-    /// The in-scope Chat Mode Agents' ids, for the Chat pill.
-    private var chatAgentIDs: Set<ConsoleAgent.ID> {
-        Set(workspaceAgents.filter { console.isChatMode($0) }.map(\.id))
-    }
-
-    /// The visible cards, under status headings where the pill can list
-    /// more than one group.
-    private var agentListRows: [ConsoleAgentListRow] {
-        ConsoleListProjection.agentRows(
-            visibleAgents,
-            headings: ConsoleListProjection.showsStatusHeadings(
-                status: statusFilter, searchQuery: searchText),
-            held: heldAgent,
-            isPinned: { console.pins.isPinned(hostID: $0.hostID, paneID: $0.agent.paneID) })
-    }
-
     /// A status group's heading: inset like the AI USAGE caption, close
     /// above its first card, with room above it to part it from the group
     /// before. Never selectable; VoiceOver lists it among the headings.
@@ -2135,68 +2111,6 @@ struct ConsoleView: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
             .selectionDisabled()
-    }
-
-    private var visibleAgents: [ConsoleAgent] {
-        ConsoleListProjection.visibleAgents(
-            workspaceAgents: workspaceAgents,
-            status: statusFilter,
-            searchQuery: searchText,
-            held: heldAgent,
-            chatAgentIDs: chatAgentIDs)
-    }
-
-    /// Host and Workspace applied; the Closed chip counts these.
-    private var scopedClosedSessions: [ClosedSession] {
-        ConsoleListProjection.scopedClosedSessions(
-            console.closedSessions.listedSessions,
-            listedHostIDs: Set(consoleHosts.map(\.id)),
-            hostID: effectiveHostID,
-            workspace: effectiveWorkspaceID,
-            workspacesByHost: console.workspacesByHost)
-    }
-
-    private var showsClosedZellijSessions: Bool {
-        statusFilter == .closed || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var scopedClosedZellijSessions: [ClosedZellijSession] {
-        guard effectiveWorkspaceID == .all else { return [] }
-        let hostIDs = Set(consoleHosts.map(\.id))
-        return console.closedZellijSessions.filter {
-            hostIDs.contains($0.hostID) && (effectiveHostID == nil || effectiveHostID == $0.hostID)
-        }
-    }
-
-    private var visibleClosedZellijSessions: [ClosedZellijSession] {
-        guard showsClosedZellijSessions else { return [] }
-        return scopedClosedZellijSessions.filter {
-            ConsoleSearch.matches(searchText, in: [$0.session.name, $0.hostName, "Zellij session"])
-        }
-    }
-
-    private var visibleClosedSessions: [ClosedSession] {
-        ConsoleListProjection.visibleClosedSessions(
-            scopedClosedSessions,
-            status: statusFilter,
-            searchQuery: searchText,
-            hostNames: Dictionary(
-                hosts.hosts.map { ($0.id, $0.displayName) }) { first, _ in first })
-    }
-
-    /// Queued Launches in the Host and Workspace scope, under All or a
-    /// search (`ConsoleListProjection.visibleQueuedLaunches`).
-    private var visibleQueuedLaunches: [QueuedLaunch] {
-        ConsoleListProjection.visibleQueuedLaunches(
-            console.queuedLaunches,
-            listedHostIDs: Set(consoleHosts.map(\.id)),
-            hostID: effectiveHostID,
-            workspace: effectiveWorkspaceID,
-            workspacesByHost: console.workspacesByHost,
-            status: statusFilter,
-            searchQuery: searchText,
-            hostNames: Dictionary(
-                hosts.hosts.map { ($0.id, $0.displayName) }) { first, _ in first })
     }
 
     /// Host issues shown in the list: all of them, or the scoped Host's
