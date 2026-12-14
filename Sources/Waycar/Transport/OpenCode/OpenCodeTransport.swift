@@ -495,30 +495,35 @@ actor OpenCodeTransport: Transport {
         try await send("POST", "/api/session/\(id)/interrupt")
     }
 
-    /// Newest first, at most four pages of 100 history items (O15).
+    /// Newest first, four pages of 100 history items (O15). Incremental
+    /// reads start with 20, then retain the same four full catch-up pages.
     func readChatTranscript(_ request: ChatTranscriptRequest) async throws -> ChatTranscriptSnapshot {
         let id = try sessionID(request.paneID)
         var items: [JSONValue] = []
         var cursor: String?
         var cursors: Set<String> = []
-        var more = false
-        for _ in 0..<4 {
+        var pages = 0
+        let pageLimit = request.after == nil ? 4 : 5
+        repeat {
+            let pageSize = request.after != nil && pages == 0 ? 20 : Self.pageSize
             let query = cursor.map { "cursor=\(Self.query($0))" } ?? "order=desc"
-            let page = try await send("GET", "/api/session/\(id)/message?limit=\(Self.pageSize)&\(query)")
+            let page = try await send("GET", "/api/session/\(id)/message?limit=\(pageSize)&\(query)")
+            pages += 1
             guard let values = page?["data"]?.codexArray else {
                 throw TransportError.malformedResponse("OpenCode returned no message list.")
             }
             items.append(contentsOf: values)
             // History ends where `cursor.next` is null (or on an empty page).
             let next = page?["cursor"]?["next"]?.stringValue
-            more = !values.isEmpty && next != nil
-            guard more, let next, cursors.insert(next).inserted else { more = false; break }
+            let more = !values.isEmpty && next.map { cursors.insert($0).inserted } == true
+            let lastPage = !more || pages == pageLimit
+            if request.after != nil || lastPage {
+                let snapshot = OpenCodeSnapshotBuilder.transcript(sessionID: id, items: items, truncated: more,
+                    running: activity.isRunning(id), after: request.after)
+                if lastPage || snapshot.header.afterFound { return snapshot }
+            }
             cursor = next
-            if let after = request.after, OpenCodeSnapshotBuilder.transcript(
-                sessionID: id, items: items, truncated: true, running: false, after: after).header.afterFound { break }
-        }
-        return OpenCodeSnapshotBuilder.transcript(sessionID: id, items: items, truncated: more,
-                                                  running: activity.isRunning(id), after: request.after)
+        } while true
     }
 
     /// A user prompt's image (`/<messageID>/files/<n>/data`, from the

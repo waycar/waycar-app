@@ -278,6 +278,38 @@ struct CodexTransportTests {
         try await transport.close()
     }
 
+    @Test(arguments: ["m1", "m80", "gone", nil] as [String?])
+    func transcriptPageSizesKeepTheCatchUpReach(after: String?) async throws {
+        let (transport, server, _) = try await fixture()
+        let reading = Task { try await transport.readChatTranscript(transcriptRequest(after: after)) }
+        let limits = after == nil ? [50, 50, 50, 50] : [4, 50, 50, 50, 46]
+        let pageCount = after == "m1" ? 1 : after == "m80" ? 3 : limits.count
+        var count = 0
+        for limit in limits.prefix(pageCount) {
+            let call = try await server.call("thread/turns/list")
+            #expect(call["params"]?["limit"] == .number(Double(limit)))
+            #expect(call["params"]?["cursor"] == (count == 0 ? nil : .string("older-\(count)")))
+            let values = (count..<(count + limit)).map { index in
+                turn("t\(index)", items: [.object([
+                    "id": .string("m\(index)"), "type": .string("agentMessage"), "text": .string("reply \(index)")])])
+            }
+            count += limit
+            try await server.reply(call, .object([
+                "data": .array(values), "nextCursor": .string("older-\(count)")]))
+        }
+        let snapshot = try await reading.value
+        #expect(snapshot.header.afterFound == (after != "gone"))
+        #expect(snapshot.header.truncated)
+        #expect(snapshot.messages.last?.id == "m0")
+        #expect(snapshot.messages.count == (after == "m1" ? 1 : after == "m80" ? 80 : 200))
+        // A ping is the next call: finding `after` or reaching the budget
+        // never asks for one more page.
+        let ping = Task { try await transport.ping() }
+        try await server.reply(try await server.call("thread/loaded/list"), .object(["data": .array([])]))
+        _ = try await ping.value
+        try await transport.close()
+    }
+
     @Test func promptStartsSteersFallsBackAndInterrupts() async throws {
         let (transport, server, _) = try await fixture()
         let stream = try await transport.subscribeToEvents([])
