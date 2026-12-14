@@ -416,6 +416,14 @@ When a coordinator splits one change across workers:
   and the handshake each the whole timeout, so one attempt can take about
   twice it, and a deadline can land in either phase: the `[WaycarSSH]`
   diagnostic lines name the phase (`handshakeDeadlinesTerminatePromptly`).
+- A fake records a call before its caller reads the answer:
+  `ScriptedTransport.agentPromptParams` counts a prompt before the Composer
+  deletes that message's record, and the herdr-core fake sees a CREDIT
+  before the pump applies that frame. After a wait on a fake's count, wait
+  again for the caller's own effect (the queued-message store, the session
+  snapshot) before asserting it (weekly iPad run, `QueuedLaunchTests`;
+  hosted CI, `CoreTransportTests`). To prove it red, sleep in the fake
+  after it records the call.
 - Never put "skipped" in a test name: `run_suite` counts `Test .* skipped`
   lines.
 - A workflow that runs only on some paths rots unseen: give it a weekly
