@@ -63,8 +63,6 @@
                 for await _ in changes.stream { break }
                 changes.continuation.finish()
             }
-            // The summaries land after the rows, at the next refresh.
-            composition.console.settlePendingRebuild()
 
             #expect(composition.console.agents.count == 6)
             #expect(composition.console.agents.first?.agent.status == .blocked)
@@ -90,12 +88,23 @@
             // draws — steps and a phase while Working, steps frozen on
             // Blocked, the dotted Working rail with no estimate yet — and
             // nothing on Idle or Done.
-            let progress = Dictionary(uniqueKeysWithValues: composition.console.agents.compactMap {
-                agent in agent.progressDisplay(at: .now).map { (agent.agent.paneID, $0) }
-            })
+            let listedProgress = {
+                Dictionary(uniqueKeysWithValues: composition.console.agents.compactMap {
+                    agent in agent.progressDisplay(at: .now).map { (agent.agent.paneID, $0) }
+                })
+            }
             let steps67 = try #require(AgentProgress(steps: .init(done: 6, total: 7), phase: nil))
             let exploring = try #require(AgentProgress(steps: nil, phase: .exploring))
             let steps36 = try #require(AgentProgress(steps: .init(done: 3, total: 6), phase: nil))
+            // The summaries are read after the rows land.
+            try await waitUntil("every Working and Blocked card should show its estimate") {
+                let progress = listedProgress()
+                return progress["api:p7"] == .estimate(steps67, isStale: false)
+                    && progress["mobile:p1"] == .estimate(exploring, isStale: false)
+                    && progress[DemoScreenshotFixture.checkoutAgentPaneID]
+                        == .estimate(steps36, isStale: false)
+            }
+            let progress = listedProgress()
             #expect(progress["api:p7"] == .estimate(steps67, isStale: false))
             #expect(progress["mobile:p1"] == .estimate(exploring, isStale: false))
             #expect(
