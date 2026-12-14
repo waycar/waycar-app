@@ -173,11 +173,98 @@ enum ConsoleAgentListRow: Identifiable, Equatable {
     }
 }
 
+/// One body pass's list values, shared by the cards, filters, navigation and
+/// Selection Mode. No store reads or derivation happen when a value is used.
+struct ConsoleListSnapshot {
+    let indexAgents: [ConsoleAgent]
+    let workspaceOptions: [ConsoleWorkspaceOption]
+    let effectiveWorkspaceID: ConsoleWorkspaceOption.ID
+    let workspaceAgents: [ConsoleAgent]
+    let chatAgentIDs: Set<ConsoleAgent.ID>
+    let visibleAgents: [ConsoleAgent]
+    let agentListRows: [ConsoleAgentListRow]
+    let statusCounts: [ConsoleStatusFilter: Int]
+    let scopedClosedSessions: [ClosedSession]
+    let visibleClosedSessions: [ClosedSession]
+    let showsClosedZellijSessions: Bool
+    let scopedClosedZellijSessions: [ClosedZellijSession]
+    let visibleClosedZellijSessions: [ClosedZellijSession]
+    let visibleQueuedLaunches: [QueuedLaunch]
+    let selectableAgents: [ConsoleAgent]
+    let selectedAgents: [ConsoleAgent]
+}
+
 /// Projects the Console list: Host scope, then Workspace, then Status (or a
 /// search in place of Status), then the visible Agent cards, and the Closed
 /// Sessions after them. It never reorders Agents — ConsoleStore owns sort
 /// and Pin priority — it only filters that sequence.
 enum ConsoleListProjection {
+    /// Derive once from the store's held index. Dropped departing rows leave
+    /// the menu and counts with the List's delete, not the store's later one.
+    static func snapshot(
+        hosts: [Host],
+        agents: [ConsoleAgent],
+        droppedRows: Set<ConsoleAgent.ID>,
+        workspacesByHost: [Host.ID: [ConsoleWorkspace]],
+        hostID: Host.ID?,
+        selectedWorkspaceID: ConsoleWorkspaceOption.ID,
+        status: ConsoleStatusFilter,
+        searchQuery: String,
+        held: ConsoleAgent?,
+        closedSessions: [ClosedSession],
+        closedZellijSessions: [ClosedZellijSession],
+        queuedLaunches: [QueuedLaunch],
+        hostNames: [Host.ID: String],
+        selectedAgentIDs: Set<ConsoleAgent.ID>,
+        isChatMode: (ConsoleAgent) -> Bool,
+        isPinned: (ConsoleAgent) -> Bool,
+        isSelectable: (ConsoleAgent) -> Bool
+    ) -> ConsoleListSnapshot {
+        let index = droppedRows.isEmpty ? agents : agents.filter { !droppedRows.contains($0.id) }
+        let options = workspaceOptions(
+            hosts: hosts, agents: index, workspacesByHost: workspacesByHost, hostID: hostID)
+        let workspaceID = effectiveWorkspaceID(selectedWorkspaceID, in: options)
+        let inWorkspace = workspaceAgents(options: options, selected: workspaceID)
+        let chatIDs = Set(inWorkspace.filter(isChatMode).map(\.id))
+        let visible = visibleAgents(
+            workspaceAgents: inWorkspace, status: status, searchQuery: searchQuery,
+            held: held, chatAgentIDs: chatIDs)
+        let rows = agentRows(
+            visible, headings: showsStatusHeadings(status: status, searchQuery: searchQuery),
+            held: held, isPinned: isPinned)
+        let counts = statusCounts(inWorkspace, held: held, chatAgentIDs: chatIDs)
+        let hostIDs = Set(hosts.map(\.id))
+        let scopedClosed = scopedClosedSessions(
+            closedSessions, listedHostIDs: hostIDs, hostID: hostID, workspace: workspaceID,
+            workspacesByHost: workspacesByHost)
+        let visibleClosed = visibleClosedSessions(
+            scopedClosed, status: status, searchQuery: searchQuery, hostNames: hostNames)
+        let scopedZellij = workspaceID == .all
+            ? closedZellijSessions.filter {
+                hostIDs.contains($0.hostID) && (hostID == nil || hostID == $0.hostID)
+            } : []
+        let showsZellij = status == .closed
+            || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let visibleZellij = showsZellij
+            ? scopedZellij.filter {
+                ConsoleSearch.matches(searchQuery, in: [$0.session.name, $0.hostName, "Zellij session"])
+            } : []
+        let launches = visibleQueuedLaunches(
+            queuedLaunches, listedHostIDs: hostIDs, hostID: hostID, workspace: workspaceID,
+            workspacesByHost: workspacesByHost, status: status, searchQuery: searchQuery,
+            hostNames: hostNames)
+        let selectable = visible.filter(isSelectable)
+        return ConsoleListSnapshot(
+            indexAgents: index, workspaceOptions: options, effectiveWorkspaceID: workspaceID,
+            workspaceAgents: inWorkspace, chatAgentIDs: chatIDs, visibleAgents: visible,
+            agentListRows: rows, statusCounts: counts,
+            scopedClosedSessions: scopedClosed, visibleClosedSessions: visibleClosed,
+            showsClosedZellijSessions: showsZellij,
+            scopedClosedZellijSessions: scopedZellij, visibleClosedZellijSessions: visibleZellij,
+            visibleQueuedLaunches: launches, selectableAgents: selectable,
+            selectedAgents: selectable.filter { selectedAgentIDs.contains($0.id) })
+    }
+
     /// The Host the list is scoped to: the chosen one while it is still in
     /// the catalog, otherwise every Host (nil), so a choice whose Host was
     /// removed never hides every Agent.
@@ -218,15 +305,27 @@ enum ConsoleListProjection {
         for entry in entries {
             hostsByTitle[entry.group.label, default: []].insert(entry.host.id)
         }
-        let groups = entries.map { entry in
+        // Reverse membership once, then distribute the scoped sequence in
+        // its exact order. An id can belong to more than one group's set.
+        var groupsByAgentID: [ConsoleAgent.ID: [Int]] = [:]
+        for (index, entry) in entries.enumerated() {
             let members = Set(
                 (entry.group.agents + entry.group.worktrees.flatMap(\.agents)).map(\.id))
+            for id in members { groupsByAgentID[id, default: []].append(index) }
+        }
+        var agentsByGroup = Array(repeating: [ConsoleAgent](), count: entries.count)
+        for agent in scoped {
+            for index in groupsByAgentID[agent.id] ?? [] {
+                agentsByGroup[index].append(agent)
+            }
+        }
+        let groups = entries.enumerated().map { index, entry in
             let isShared = (hostsByTitle[entry.group.label]?.count ?? 0) > 1
             return ConsoleWorkspaceOption(
                 id: .group(entry.host.id, entry.group.id),
                 title: isShared
                     ? "\(entry.group.label) · \(entry.host.displayName)" : entry.group.label,
-                agents: scoped.filter { members.contains($0.id) })
+                agents: agentsByGroup[index])
         }
         let all = ConsoleWorkspaceOption(
             id: .all, title: ConsoleWorkspaceOption.allTitle, agents: scoped)
