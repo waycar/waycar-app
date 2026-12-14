@@ -388,6 +388,88 @@ struct AgentSessionUsageStoreTests {
         #expect(recorded.last?.offset == firstOffset)
     }
 
+    @Test("reopening the same Host and session reads only its appended tail")
+    func reopeningReadsAppendedTailOnly() async {
+        let console = ConsoleStore()
+        let hostID = UUID()
+        let path = "/home/dev/.omp/sessions/s.jsonl"
+        let file = SessionFile()
+        file.append(Self.assistant(model: "gemini-3-pro", tokens: 248_000, cost: 1.65))
+        let (read, ranges) = Self.reader(file)
+        await console.sessionUsageStore(hostID: hostID, path: path).refresh(path: path, read: read)
+        let firstOffset = UInt64(file.contents.count)
+
+        file.append(Self.assistant(model: "gemini-3-pro", tokens: 248_100, cost: 0.1))
+        let reopened = console.sessionUsageStore(hostID: hostID, path: path)
+        await reopened.refresh(path: path, read: read)
+
+        #expect(sumsTo(reopened, 1.75))
+        #expect(reopened.usage.contextTokens == 248_100)
+        let recorded = await ranges()
+        #expect(recorded.map(\.offset) == [0, firstOffset])
+    }
+
+    @Test("another Host or session path has independent usage totals")
+    func registrySeparatesHostsAndPaths() async {
+        let console = ConsoleStore()
+        let hostID = UUID()
+        let path = "/home/dev/.omp/sessions/s.jsonl"
+        let first = console.sessionUsageStore(hostID: hostID, path: path)
+        let otherPath = console.sessionUsageStore(hostID: hostID, path: path + ".other")
+        let otherHost = console.sessionUsageStore(hostID: UUID(), path: path)
+        let file = SessionFile()
+        file.append(Self.assistant(model: "gemini-3-pro", tokens: 248_000, cost: 1.65))
+        let (read, _) = Self.reader(file)
+        await first.refresh(path: path, read: read)
+        #expect(otherPath.usage == AgentSessionUsage())
+        #expect(otherHost.usage == AgentSessionUsage())
+
+        file.contents = Data()
+        file.append(Self.assistant(model: "other", tokens: 12_000, cost: 0.05))
+        await otherPath.refresh(path: path + ".other", read: read)
+        await otherHost.refresh(path: path, read: read)
+        #expect(sumsTo(first, 1.65))
+        #expect(sumsTo(otherPath, 0.05))
+        #expect(sumsTo(otherHost, 0.05))
+        #expect(first.usage.model == "gemini-3-pro")
+    }
+
+    @Test("multi-chunk folding matches line-by-line accounting across a split usage line")
+    func chunkFoldingMatchesLineByLineAccounting() async throws {
+        let turn = #"{"type":"message","message":{"role":"assistant","model":"gemini-3-pro","provider":"google","timestamp":1800000000000,"duration":2000,"contextSnapshot":{"promptTokens":12000},"usage":{"output":100,"cost":{"total":0.5}}}}"#
+        let prefix = #"{"type":"message","message":{"role":"user","content":""#
+        let suffix = #""}}"#
+        // Place the first boundary inside the assistant's usage key.
+        let usageKey = try #require(turn.range(of: "usage"))
+        let split = turn.distance(from: turn.startIndex, to: usageKey.lowerBound) + 2
+        let padding = AgentSessionUsageStore.chunkBytes
+            - prefix.utf8.count - suffix.utf8.count - 1 - split
+        let lines = [
+            prefix + String(repeating: "x", count: padding) + suffix,
+            turn,
+            #"{"type":"model_usage","usage":{"cost":{"total":0.25}}}"#,
+            #"{"type":"message","message":{"role":"toolResult","toolName":"task","details":{"usage":{"cost":{"total":0.1}}}}}"#,
+            #"{"type":"message","message":{"role":"assistant","model":"no-usage"}}"#,
+            prefix + String(repeating: "x", count: AgentSessionUsageStore.chunkBytes) + suffix,
+            #"{"type":"message","message":{"role":"assistant","stopReason":"aborted","model":"aborted","usage":{"cost":{"total":0}}}}"#,
+        ]
+        var expected = AgentSessionUsage()
+        for line in lines { expected.fold(line: Data(line.utf8)) }
+        let file = SessionFile()
+        for line in lines { file.append(line) }
+        // An unfinished bill must remain pending, not enter the totals.
+        file.contents.append(Data(#"{"type":"model_usage","usage":{"cost":{"total":9}}}"#.utf8))
+        let (read, ranges) = Self.reader(file)
+        let store = AgentSessionUsageStore()
+        await store.refresh(path: "/home/dev/.omp/sessions/s.jsonl", read: read)
+
+        let recorded = await ranges()
+        #expect(recorded.count == 3)
+        #expect(store.usage == expected)
+        #expect(store.usage.modelSelector == "google/gemini-3-pro")
+        #expect(store.usage.rateText == "50.0 tok/s")
+    }
+
     @Test("a line still being written is folded once its newline lands")
     func partialLineWaitsForItsNewline() async {
         let file = SessionFile()

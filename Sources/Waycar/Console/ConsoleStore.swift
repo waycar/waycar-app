@@ -325,6 +325,7 @@ final class ConsoleStore {
     let backendPreferences: HostBackendPreferences
     let sidebarSnapshots = HerdrSidebarSnapshotStore()
     let agentTerminals: AgentTerminalCache
+    @ObservationIgnored private var sessionUsageStores = AgentSessionUsageRegistry()
     @ObservationIgnored private var terminalSnapshotRevisions: [ConsoleScope: UInt64] = [:]
     @ObservationIgnored private var terminalTransportGenerations: [ConsoleScope: UInt64] = [:]
     @ObservationIgnored private let inventoryCache: ConsoleInventoryCache?
@@ -1578,6 +1579,11 @@ final class ConsoleStore {
 
     private func liveImageStager(for hostID: Host.ID) -> ImageStager? {
         primaryProjection(on: hostID)?.imageStager()
+    }
+
+    /// Reopening a terminal keeps the figures and reads only its session's tail.
+    func sessionUsageStore(hostID: Host.ID, path: String) -> AgentSessionUsageStore {
+        sessionUsageStores.store(hostID: hostID, path: path)
     }
 
     /// Ranged Host-file reads for the terminal usage strip (#325). Late-bound

@@ -236,8 +236,8 @@ struct AgentTerminalView: View {
     private let onRetainDeparture: ((_ keepingKeyboard: Bool) -> Void)?
     /// Set when the New Agent sheet opened this Agent (#96).
     private let launch: AgentLaunchNote?
-    /// Follows the Agent's own session file for the usage strip (#325).
-    @State private var sessionUsage = AgentSessionUsageStore()
+    /// Console-owned so reopening follows only what this session gained.
+    private let sessionUsage: AgentSessionUsageStore?
     @State private var attach: AgentAttachStore
     /// Quick Look, or the Markdown sheet, for a file path tapped in the
     /// terminal or picked from the strip's list.
@@ -419,6 +419,9 @@ struct AgentTerminalView: View {
     ) {
         self.agent = agent
         self.console = console
+        sessionUsage = agent.sessionFilePath.map {
+            console.sessionUsageStore(hostID: agent.hostID, path: $0)
+        }
         self.terminal = terminal
         _dictationSender = State(initialValue: dictationSender ?? DictationSender())
         self.hosts = hosts
@@ -518,13 +521,10 @@ struct AgentTerminalView: View {
     ///
     /// The interval is deliberately unhurried: the figures are a running total
     /// a reader glances at, not a live meter, and every refresh costs a round
-    /// trip. An Agent with no session file on the Host clears the strip and
-    /// stops, so nothing polls for a figure that cannot arrive.
+    /// trip. An Agent with no session file has no strip or follower, so
+    /// nothing polls for a figure that cannot arrive.
     private func followSessionUsage() async {
-        guard let path = agent.sessionFilePath else {
-            sessionUsage.clear()
-            return
-        }
+        guard let path = agent.sessionFilePath, let sessionUsage else { return }
         let read = console.sessionFileReader(for: agent.hostID)
         let resolveContextWindow = console.modelContextWindowResolver(for: agent.hostID)
         while !Task.isCancelled {
@@ -667,10 +667,11 @@ struct AgentTerminalView: View {
         // otherwise replacing the system keyboard changes the proposal that
         // reaches Ghostty even when our explicit inset is unchanged.
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        // Keyed on the path, not the Agent: herdr hands a pane a new session
-        // file when the Agent starts a fresh session, and the loop must follow
-        // it instead of re-reading a file nothing writes to any more.
-        .task(id: agent.sessionFilePath) { await followSessionUsage() }
+        // A fresh session, or another Host with the same path, owns a new
+        // follower. Nothing polls while this view is offscreen.
+        .task(id: [agent.hostID.uuidString, agent.sessionFilePath ?? ""]) {
+            await followSessionUsage()
+        }
         // Keyed on everything that decides whether and where to read: a
         // footer without Branch, or a backgrounded app, polls nothing.
         .task(id: footerBranchDirectory) {
@@ -1501,11 +1502,11 @@ struct AgentTerminalView: View {
             let moved = movedUsage
             ZStack(alignment: .leading) {
                 AgentUsageStrip(
-                    model: moved.contains(.model) ? nil : sessionUsage.usage.model,
-                    contextText: moved.contains(.context) ? nil : sessionUsage.contextText,
-                    costText: moved.contains(.cost) ? nil : sessionUsage.usage.costText,
-                    rateText: moved.contains(.rate) || !sessionUsage.showsTokenRate
-                        ? nil : sessionUsage.usage.rateText,
+                    model: moved.contains(.model) ? nil : sessionUsage?.usage.model,
+                    contextText: moved.contains(.context) ? nil : sessionUsage?.contextText,
+                    costText: moved.contains(.cost) ? nil : sessionUsage?.usage.costText,
+                    rateText: moved.contains(.rate) || sessionUsage?.showsTokenRate != true
+                        ? nil : sessionUsage?.usage.rateText,
                     isReserved: agent.sessionFilePath != nil
                         && !AgentFooterBand.takesAllUsage(
                             layout: terminal.footer.layout,
@@ -2318,10 +2319,10 @@ struct AgentTerminalView: View {
         AgentFooterContext(
             agent: agent,
             branch: gitBranch.branch,
-            model: sessionUsage.usage.model,
-            contextText: sessionUsage.contextText,
-            costText: sessionUsage.usage.costText,
-            rateText: sessionUsage.showsTokenRate ? sessionUsage.usage.rateText : nil,
+            model: sessionUsage?.usage.model,
+            contextText: sessionUsage?.contextText,
+            costText: sessionUsage?.usage.costText,
+            rateText: sessionUsage?.showsTokenRate == true ? sessionUsage?.usage.rateText : nil,
             transport: attach.terminal.runningFlavor,
             progress: agent.progressDisplay(at: now))
     }

@@ -6,8 +6,8 @@ import Observation
 /// The file reaches tens of megabytes and only ever grows, so this keeps the
 /// bytes it has already folded and reads from there: a refresh fetches the
 /// appended tail instead of the whole file again. Nothing is persisted — the
-/// offset and the totals live here for as long as the screen does, which is
-/// enough because a reconnect re-reads from zero once.
+/// offset and the totals survive screen opens in the Console's bounded
+/// registry. Only the visible screen refreshes it; the registry never polls.
 @MainActor
 @Observable
 final class AgentSessionUsageStore {
@@ -34,9 +34,8 @@ final class AgentSessionUsageStore {
     /// up in a single pass for every realistic file, and a file larger than
     /// this finishes catching up over the following refreshes.
     static let catchUpBytes = 16 * 1_024 * 1_024
-    /// One ranged read's size: small enough that folding a chunk stays
-    /// imperceptible on the main actor, large enough that catching up is not
-    /// thousands of round trips.
+    /// One ranged read's size: bounds each off-main fold while keeping a
+    /// catch-up from costing thousands of round trips.
     static let chunkBytes = 512 * 1_024
 
     /// Which refresh owns the store, the file the offset below belongs to,
@@ -133,10 +132,16 @@ final class AgentSessionUsageStore {
                 restart()
                 continue
             }
+            let folded = await Task.detached(priority: .utility) { [pending, usage, data = slice.data] in
+                AgentSessionUsage.folding(pending: pending, appending: data, usage: usage)
+            }.value
+            // Folding adds another suspension: only the refresh that still
+            // owns these bytes may advance the offset and publish its totals.
+            guard !Task.isCancelled, follower.state.current == token else { return [] }
+            usage = folded.usage
+            pending = folded.pending
             offset += UInt64(slice.data.count)
             budget -= slice.data.count
-            pending.append(slice.data)
-            foldCompleteLines()
             // A short read is the end of the file: stop here instead of issuing
             // another round trip that could only return nothing.
             if slice.data.count < maxBytes { return ended(token) }
@@ -148,9 +153,8 @@ final class AgentSessionUsageStore {
         Task.isCancelled ? [] : follower.handle(.followed(token))
     }
 
-    /// Drops the followed file and its totals. The screen calls this when the
-    /// focused Agent has no session path, so a previous Agent's figures cannot
-    /// outlive the switch.
+    /// Explicitly drops the followed file and its totals. A later refresh
+    /// starts at byte zero again.
     func clear() {
         for effect in follower.handle(.cleared) {
             if case .dropTotals = effect { dropTotals() }
@@ -207,14 +211,29 @@ final class AgentSessionUsageStore {
         usage = AgentSessionUsage()
         contextWindow = nil
     }
+}
 
-    private func foldCompleteLines() {
-        while let newline = pending.firstIndex(of: 0x0A) {
-            let line = pending[pending.startIndex..<newline]
-            if !line.isEmpty {
-                usage.fold(line: Data(line))
-            }
-            pending.removeSubrange(pending.startIndex...newline)
+/// App-lifetime usage memory, not a follower: views own every refresh. The
+/// least recently opened session leaves when a 33rd is opened.
+@MainActor
+struct AgentSessionUsageRegistry {
+    private struct Key: Hashable {
+        let hostID: Host.ID
+        let path: String
+    }
+
+    private var stores: [Key: AgentSessionUsageStore] = [:]
+    private var recency: [Key] = []
+
+    mutating func store(hostID: Host.ID, path: String) -> AgentSessionUsageStore {
+        let key = Key(hostID: hostID, path: path)
+        let store = stores[key] ?? AgentSessionUsageStore()
+        recency.removeAll { $0 == key }
+        recency.append(key)
+        stores[key] = store
+        if recency.count > 32 {
+            stores.removeValue(forKey: recency.removeFirst())
         }
+        return store
     }
 }

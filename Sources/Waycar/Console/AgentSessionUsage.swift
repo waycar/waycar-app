@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Running totals for one Agent session, folded from the session file the way
@@ -46,6 +47,32 @@ struct AgentSessionUsage: Equatable, Sendable {
     static let minimumRateDurationMilliseconds = 100.0
 
     init() {}
+
+    /// Folds complete lines in one scan, leaving an unfinished final line for
+    /// the next read. Only entries with a usage key can change any figure,
+    /// including the model, context and rate: skip the rest before decoding.
+    /// All inputs and outputs are values, so the follower can run this off main.
+    nonisolated static func folding(
+        pending: Data, appending data: Data, usage: AgentSessionUsage
+    ) -> (usage: AgentSessionUsage, pending: Data) {
+        var bytes = pending
+        bytes.append(data)
+        var usage = usage
+        let key = Array("\"usage\"".utf8)
+        var start = 0
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while start < raw.count {
+                guard let hit = memchr(base + start, 0x0A, raw.count - start) else { break }
+                let end = base.distance(to: UnsafeRawPointer(hit))
+                if end > start, memmem(base + start, end - start, key, key.count) != nil {
+                    usage.fold(line: Data(bytes: base + start, count: end - start))
+                }
+                start = end + 1
+            }
+        }
+        return (usage, Data(bytes.suffix(from: bytes.startIndex + start)))
+    }
 
     /// Folds one line of the session file. Unknown entry kinds, malformed JSON,
     /// and entries without billing leave the totals untouched.
@@ -200,8 +227,7 @@ struct AgentSessionUsage: Equatable, Sendable {
     private static func int(_ value: Any?) -> Int? {
         guard let number = number(value) else { return nil }
         // A session file is remote input: `Int(_: Double)` traps on a value it
-        // cannot represent, and the fold runs on the main actor. Refuse the
-        // value instead of letting it end the app.
+        // cannot represent. Refuse it instead of letting it end the app.
         guard number >= Double(Int.min), number <= Double(Int.max) else { return nil }
         return Int(number)
     }
