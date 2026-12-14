@@ -505,9 +505,35 @@ final class ConsoleStore {
     @ObservationIgnored private let tabCloseUndoWindow: Countdown
     @ObservationIgnored private let rowDepartureWindow: Countdown
     /// Projection changes reach the published state at the next screen
-    /// refresh, all of them in one rebuild (`ConsoleRebuildMachine`).
+    /// refresh, all of them in one rebuild (`ConsoleRebuildMachine`),
+    /// unless they change a projection's shape (`projectionDidChange`).
     @ObservationIgnored private var rebuildPace = ConsoleRebuildMachine()
     @ObservationIgnored private let rebuildPacing: ConsoleRebuildPacing
+    /// Each projection's shape as the last rebuild published it.
+    @ObservationIgnored private var rebuiltShapes: [ConsoleScope: ProjectionShape] = [:]
+
+    /// What a projection's change rebuilds at once for: its connection
+    /// (status, verification, generation, sync failure) and what it lists
+    /// (its rows' panes and its archived sessions). Everything that settles
+    /// against the rows follows each such step: Chat Marker verifications,
+    /// Closed Session links, mosh generations, verification waiters.
+    private struct ProjectionShape: Equatable {
+        let status: EventsSessionStatus?
+        let isAwaitingSnapshot: Bool
+        let transportGeneration: UInt64
+        let syncError: String?
+        let paneIDs: Set<String>
+        let archivedSessionIDs: [String]
+
+        @MainActor init(_ projection: HostConsoleProjection) {
+            status = projection.status
+            isAwaitingSnapshot = projection.isAwaitingSnapshot
+            transportGeneration = projection.transportGeneration
+            syncError = projection.syncError
+            paneIDs = Set(projection.agentsByPane.keys)
+            archivedSessionIDs = projection.archivedSessions.map(\.sessionID)
+        }
+    }
     /// `tab.close` failure text from a countdown that ran out; non-nil shows
     /// the Console's error alert.
     var tabCloseFailure: String?
@@ -659,7 +685,7 @@ final class ConsoleStore {
     ///   - rowDepartureWindow: how long the rows a sent swiped Close took
     ///     stay listed in the index, lifting away.
     ///   - rebuildPacing: when the rebuild a projection's change asks for
-    ///     runs: the next screen refresh.
+    ///     runs: the next screen refresh (`projectionDidChange`).
     ///   - makeSession: one backend's events session for a Host; nil is the
     ///     production SSH factory, remembering what each Host's connections
     ///     prove (`$HOME`, protocol version) in `inventoryCache`.
@@ -4088,8 +4114,12 @@ final class ConsoleStore {
         }
         // Capture callbacks precede the merge publishing the new inventory:
         // the old thread row still knows the pane whose identity it owned.
+        // With a rebuild pending, the links the last one took may predate
+        // the rows this change replaced: take them again, closed rows listed.
+        let linkedPanes = rebuildPace.isPending
+            ? freshServerLinkedPanes(listing: captures.map(\.row)) : serverLinkedPanes
         closedSessions.record(
-            captures.filter { !serverLinkedPanes.contains($0.row.id) }
+            captures.filter { !linkedPanes.contains($0.row.id) }
                 .map { $0.withLaunchSession(from: chatMode.marker(for: $0.row.id)) })
         // A plain Agent's saved conversation goes with it; a chat's goes with
         // its marker, below.
@@ -4837,7 +4867,7 @@ final class ConsoleStore {
             // Its snapshot times become Closed Sessions' last-seen times.
             now: closedSessions.now
         ) { [weak self] in
-            self?.sendRebuildPace(.changed)
+            self?.projectionDidChange(on: scope)
         }
         projection.setSummaryRefreshGate(summaryRefreshGate)
         projection.setForeground(isShellActivityForeground)
@@ -4863,11 +4893,12 @@ final class ConsoleStore {
     }
 
     /// Publishes what the projections hold: the rows, the Hosts' and
-    /// scopes' states, and everything that settles against them. A
-    /// projection's change asks for it at the next screen refresh
-    /// (`ConsoleRebuildMachine`); the store's own steps run it at once.
+    /// scopes' states, and everything that settles against them. Most
+    /// projection changes ask for it at the next screen refresh
+    /// (`projectionDidChange`); the store's own steps run it at once.
     func rebuild() {
         sendRebuildPace(.rebuilding)
+        rebuiltShapes = projections.mapValues { ProjectionShape($0) }
         let current = Array(projections.values)
         let hostIDs = projectedHostIDs
         var leads: [Host.ID: HostConsoleProjection] = [:]
@@ -4963,6 +4994,27 @@ final class ConsoleStore {
         detectAfterMissingBackend(current)
         transcriptPrefetcher?.update()
         runDeferredConnectWork()
+    }
+
+    /// A projection's change waits for the next screen refresh: the burst a
+    /// busy Host sends (statuses, titles, summaries, recency of listed rows)
+    /// then costs one rebuild. A change of its shape (`ProjectionShape`), or
+    /// activity on an Agent marked unread, rebuilds at once, as every change
+    /// did before: the mark settles against each status it sees, and an
+    /// Idle → Working → Idle within one refresh would otherwise keep it.
+    private func projectionDidChange(on scope: ConsoleScope) {
+        guard let projection = projections[scope] else {
+            sendRebuildPace(.changed)
+            return
+        }
+        let marksActivity = Self.isVerified(projection)
+            && unread.seesActivity(
+                hostID: scope.hostID, backend: scope.backend, agents: projection.agentsByPane)
+        if marksActivity || rebuiltShapes[scope] != ProjectionShape(projection) {
+            rebuild()
+        } else {
+            sendRebuildPace(.changed)
+        }
     }
 
     private func sendRebuildPace(_ event: ConsoleRebuildMachine.Event) {
@@ -5591,17 +5643,34 @@ final class ConsoleStore {
     /// unread-marked Idle Agent sorts as Done.
     private func rebuildAgentOrder() {
         let rows = projections.values.flatMap { $0.agentsByPane.values }
-        var archived: [ConsoleScope: Set<String>] = [:]
-        for projection in projections.values where !projection.archivedSessions.isEmpty {
-            archived[ConsoleScope(hostID: projection.host.id, backend: projection.backend)] =
-                Set(projection.archivedSessions.map(\.sessionID))
-        }
-        let links = ServerSessionLinks.resolve(rows, archived: archived, marker: chatMode.marker)
+        let links = ServerSessionLinks.resolve(
+            rows, archived: archivedSessionIDs(), marker: chatMode.marker)
         serverLinkedPanes = Set(rows.map(\.id)).subtracting(links.rows.map(\.id))
         serverSessionTerminals = links.terminals
         serverFolderLinkedSessions = links.linkedByFolder
         retireYieldedPins(links.yieldedPins)
         agents = sortedAgents(links.rows, sortAs: unread.displayed)
+    }
+
+    private func archivedSessionIDs() -> [ConsoleScope: Set<String>] {
+        var archived: [ConsoleScope: Set<String>] = [:]
+        for projection in projections.values where !projection.archivedSessions.isEmpty {
+            archived[ConsoleScope(hostID: projection.host.id, backend: projection.backend)] =
+                Set(projection.archivedSessions.map(\.sessionID))
+        }
+        return archived
+    }
+
+    /// `serverLinkedPanes` as the rows the projections hold now would make
+    /// it, with `closed` listed in place of whatever replaced them.
+    private func freshServerLinkedPanes(listing closed: [ConsoleAgent]) -> Set<ConsoleAgent.ID> {
+        var rows = Dictionary(
+            projections.values.flatMap { $0.agentsByPane.values }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for row in closed { rows[row.id] = row }
+        let links = ServerSessionLinks.resolve(
+            Array(rows.values), archived: archivedSessionIDs(), marker: chatMode.marker)
+        return Set(rows.keys).subtracting(links.rows.map(\.id))
     }
 
     /// Archive pins that gave way to a newer desk session (B-39): the pane is

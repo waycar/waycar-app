@@ -3150,8 +3150,12 @@ stateDiagram-v2
 ### ConsoleRebuildMachine
 
 - **File:** `Sources/Waycar/Console/ConsoleStore.swift`
-- **Owner:** `ConsoleStore` feeds it every projection change and every
-  `rebuild()`, and asks `ConsoleRebuildPacing` for the refresh: the next
+- **Owner:** `ConsoleStore` feeds it the projection changes that keep a
+  projection's shape (`ProjectionShape`: connection status, verification,
+  generation, sync failure, its rows' panes, archived sessions) and show no
+  activity on an unread-marked Agent; any other change rebuilds at once. It
+  feeds every `rebuild()` too, and asks `ConsoleRebuildPacing` for the
+  refresh: the next
   frame of `ScreenRefreshTicker` (a display link that runs only while a
   rebuild waits), plus a 25 ms fallback for when no frame comes (the
   background, no screen), which withdraws the frame waiter. Store steps that act on the published state

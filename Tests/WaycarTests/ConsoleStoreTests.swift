@@ -660,19 +660,17 @@ struct ConsoleStoreTests {
         store.setHosts([])
     }
 
-    @Test func aBurstOfStatusChangesReachesTheListInOneRebuild() async throws {
-        let host = Host.fixture()
-        let panes = (0..<20).map { "w1:p\($0)" }
-        let transport = ScriptedTransport(
-            snapshot: .fixture(agents: panes.map { .fixture(paneID: $0, status: .idle) }))
-        // Held, so the marker read's landing cannot rebuild mid-burst.
+    /// A store whose paced rebuilds wait for `refreshes`, connected,
+    /// verified and quiet. Its first Chat Marker read is held (open
+    /// `markerRead` when done), so its landing cannot rebuild mid-test.
+    private func makePacedStore(
+        _ host: Host, _ transport: ScriptedTransport, _ refreshes: ManualRebuildRefreshes
+    ) async throws -> (store: ConsoleStore, markerRead: ScriptedTransportCallGate) {
         let markerRead = ScriptedTransportCallGate()
         await transport.gateNextChatModeMarkerRead(using: markerRead)
-        let refreshes = ManualRebuildRefreshes()
         let store = makeStore(transports: [host.id: transport], rebuildPacing: refreshes.pacing)
         store.setAgentSummaryForeground(false)
         store.setHosts([host])
-        defer { store.setHosts([]) }
         await store.resume()
         try await waitForInitialConsoleSync(
             store, transport: transport, hostID: host.id, backend: .herdr)
@@ -682,6 +680,17 @@ struct ConsoleStoreTests {
         }
         store.settlePendingRebuild()
         refreshes.refresh()
+        return (store, markerRead)
+    }
+
+    @Test func aBurstOfStatusChangesReachesTheListInOneRebuild() async throws {
+        let host = Host.fixture()
+        let panes = (0..<20).map { "w1:p\($0)" }
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: panes.map { .fixture(paneID: $0, status: .idle) }))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
         #expect(store.agents.count == 20)
 
         await transport.setSnapshot(
@@ -701,6 +710,57 @@ struct ConsoleStoreTests {
         refreshes.refresh()
         #expect(store.agents.count == 20)
         #expect(store.agents.allSatisfy { $0.agent.status == .working })
+        await markerRead.open()
+    }
+
+    /// A reconnect rebuilds at once: Chat Marker verification, mosh
+    /// generations and verification waiters follow each connection step,
+    /// which a refresh could otherwise fold away.
+    @Test func aReconnectReachesTheStoreWithoutARefresh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1", status: .idle)]))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
+        #expect(!store.hostsAwaitingSnapshot.contains(host.id))
+
+        let snapshotGate = ScriptedTransportCallGate()
+        await transport.gateNextSnapshot(using: snapshotGate)
+        await transport.failEventStream(.channelFailed(detail: "dropped"))
+        await snapshotGate.waitForEntry()
+        #expect(store.hostStatuses[host.id] == .connected)
+        #expect(store.hostsAwaitingSnapshot.contains(host.id))
+
+        await snapshotGate.open()
+        try await waitUntil("the live snapshot should verify the rows again") {
+            !store.hostsAwaitingSnapshot.contains(host.id)
+        }
+        await markerRead.open()
+    }
+
+    /// Activity on an Agent marked unread rebuilds at once: an Idle →
+    /// Working → Idle within one refresh still clears the mark, for a
+    /// backend whose snapshots carry no `stateChangeSeq` too.
+    @Test func activityOnAnUnreadAgentClearsItsMarkWithoutARefresh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1", status: .idle)]))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
+        let id = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        #expect(store.markUnread(try #require(store.agents.first)))
+
+        // Only the deltas land: the resync they ask for is held.
+        let snapshotGate = ScriptedTransportCallGate()
+        await transport.gateNextSnapshot(using: snapshotGate)
+        #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .working)) == true)
+        #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .idle)) == true)
+        try await waitUntil("the Working delta should clear the mark") {
+            !store.unread.isMarkedUnread(id)
+        }
+        await snapshotGate.open()
         await markerRead.open()
     }
 
