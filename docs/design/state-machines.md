@@ -3154,7 +3154,7 @@ stateDiagram-v2
   `rebuild()`, and asks `ConsoleRebuildPacing` for the refresh: the next
   frame of `ScreenRefreshTicker` (a display link that runs only while a
   rebuild waits), plus a 25 ms fallback for when no frame comes (the
-  background, no screen). Store steps that act on the published state
+  background, no screen), which withdraws the frame waiter. Store steps that act on the published state
   settle a pending rebuild first (`settlePendingRebuild`, `reorderAgents`).
 - **States:** `settled`, `pending(token)`.
 - **Events:** `changed`, `refreshed(token)`, `rebuilding`.

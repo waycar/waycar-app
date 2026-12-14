@@ -776,11 +776,14 @@ struct ConsoleStoreTests {
                 == true)
         await transport.setSnapshot(
             .fixture(agents: [.fixture(paneID: "w1:p1", status: .blocked)]))
+        // The reconnect can finish within one screen refresh, so the list
+        // need not show it: the new subscription proves it happened.
+        let subscribes = await transport.capturedSubscriptions.count
         await transport.failEventStream(.channelFailed(detail: "test ordering barrier"))
-        try await waitUntil("the Host should disconnect before the stale snapshot returns") {
-            guard case .reconnecting = store.hostStatuses[host.id] else { return false }
-            return true
+        try await waitUntil("the Host should reconnect before the stale snapshot returns") {
+            await transport.capturedSubscriptions.count > subscribes
         }
+        store.settlePendingRebuild()
         #expect(store.agents.isEmpty)
 
         await snapshotGate.open()
@@ -1571,6 +1574,7 @@ struct ConsoleStoreTests {
         await store.resume()
         // The snapshot has landed; the read that finds no plugin has not.
         await readGate.waitForEntry()
+        store.settlePendingRebuild()
         #expect(store.agents.map(\.agent.paneID) == ["w1:p1"])
         #expect(store.agents.first?.summaryLine(at: Date()) == nil)
 

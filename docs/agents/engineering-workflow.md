@@ -657,7 +657,9 @@ When a coordinator splits one change across workers:
   deploy put an old snapshot back at 20:57. When the live file is wrong, read
   which Worker version serves (`npx wrangler deployments list` in
   `apps/web`) before you blame caches. `cf-cache-status: HIT` on a Workers
-  asset does not mean stale across deploys.
+  asset does not mean stale across deploys. A release asset's tarball and
+  the site's have different checksums (each build stamps new mtimes) but
+  the same unpacked tree: compare contents, not tarball hashes.
 
 **Public history**
 

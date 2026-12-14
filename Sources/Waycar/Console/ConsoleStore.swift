@@ -95,11 +95,15 @@ struct ConsoleRebuildPacing {
     /// Longer than a 60 Hz frame, so the frame normally comes first.
     static let fallback: Duration = .milliseconds(25)
 
+    /// The fallback also withdraws the frame waiter, so waiters cannot
+    /// pile up while no frames come.
     static var screenRefresh: ConsoleRebuildPacing {
         ConsoleRebuildPacing { refreshed in
-            ScreenRefreshTicker.shared.next(refreshed)
+            let ticker = ScreenRefreshTicker.shared
+            let waiter = ticker.next(refreshed)
             Task { @MainActor in
                 try? await Task.sleep(for: ConsoleRebuildPacing.fallback)
+                ticker.withdraw(waiter)
                 refreshed()
             }
         }
@@ -113,10 +117,12 @@ final class ScreenRefreshTicker: NSObject {
     static let shared = ScreenRefreshTicker()
 
     private var link: CADisplayLink?
-    private var waiters: [@MainActor @Sendable () -> Void] = []
+    private var waiters: [(id: UInt64, call: @MainActor @Sendable () -> Void)] = []
+    private var lastID: UInt64 = 0
 
-    func next(_ waiter: @escaping @MainActor @Sendable () -> Void) {
-        waiters.append(waiter)
+    func next(_ waiter: @escaping @MainActor @Sendable () -> Void) -> UInt64 {
+        lastID &+= 1
+        waiters.append((lastID, waiter))
         if let link {
             link.isPaused = false
         } else {
@@ -124,6 +130,13 @@ final class ScreenRefreshTicker: NSObject {
             link.add(to: .main, forMode: .common)
             self.link = link
         }
+        return lastID
+    }
+
+    /// Drops a waiter not called yet; a no-op once it was.
+    func withdraw(_ id: UInt64) {
+        waiters.removeAll { $0.id == id }
+        if waiters.isEmpty { link?.isPaused = true }
     }
 
     /// A waiter may wait again (a rebuild that changes a projection): it
@@ -132,7 +145,7 @@ final class ScreenRefreshTicker: NSObject {
         link?.isPaused = true
         let due = waiters
         waiters.removeAll()
-        for waiter in due { waiter() }
+        for waiter in due { waiter.call() }
     }
 }
 
@@ -842,6 +855,7 @@ final class ConsoleStore {
         for projection in projections.values {
             projection.setSummaryRefreshGate(gate)
         }
+        settlePendingRebuild()
     }
 
     /// Shell Activity is swept only while a window is on screen — the
@@ -853,6 +867,7 @@ final class ConsoleStore {
         for projection in projections.values {
             projection.setForeground(isForeground)
         }
+        settlePendingRebuild()
     }
 
     /// Pins or unpins the Agent and re-sorts the published list in the same
@@ -4221,6 +4236,7 @@ final class ConsoleStore {
         for projection in projections(on: hostID) {
             await projection.refreshTerminalInventory()
         }
+        settlePendingRebuild()
     }
 
     func createShellTerminal(
@@ -5560,6 +5576,7 @@ final class ConsoleStore {
         await sidebarSnapshots.refresh(transports: self) { [weak self] in
             self?.sidebarLayoutDidChange()
         }
+        settlePendingRebuild()
     }
 
     /// Settings' Sync from plugin: one Host's layout file, on its current
