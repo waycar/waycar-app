@@ -115,6 +115,8 @@ elif cmd == ["run", "rerun"]:
     for name in ("checks", "runs", "jobs"):
         if os.path.exists(f"{FAKE}/after_rerun_{name}.json"):
             os.replace(f"{FAKE}/after_rerun_{name}.json", f"{FAKE}/{name}.json")
+        if os.path.exists(f"{FAKE}/rerun_then_{name}.json"):  # what the poll after that sees
+            os.replace(f"{FAKE}/rerun_then_{name}.json", f"{FAKE}/then_{name}.json")
     save("pending_polls", 1)
 elif cmd[0] == "api":
     path = next(a for a in args[1:] if not a.startswith("-") and a != opt("--jq"))
@@ -131,10 +133,15 @@ elif cmd[0] == "api":
             emit({"check_runs": [{"name": "Build & test (iOS Simulator)", "status": "in_progress", "conclusion": None}]})
         else:
             emit({"check_runs": load("checks.json", [])})
+            for name in ("checks", "runs", "jobs"):  # what the next poll sees
+                if os.path.exists(f"{FAKE}/then_{name}.json"):
+                    os.replace(f"{FAKE}/then_{name}.json", f"{FAKE}/{name}.json")
     elif re.match(r"repos/[^/]+/[^/]+/commits/[0-9a-f]+/status(\?|$)", path):
         emit({"statuses": load("statuses.json", [])})
     elif m := re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/jobs", path):
-        emit({"jobs": load("jobs.json", [])})
+        if os.path.exists(f"{FAKE}/jobs_fail"):
+            sys.exit("HTTP 502")
+        emit({"jobs": load("jobs.json", {}).get(m.group(1), [])})
     elif m := re.match(r"repos/[^/]+/[^/]+/check-runs/(\d+)/annotations", path):
         emit(load("annotations.json", {}).get(m.group(1), []))
     elif re.match(r"repos/[^/]+/[^/]+/actions/runs", path):
@@ -534,18 +541,16 @@ check "paths-ignore starts it for one file left over" [ "$(starts docs/private/a
 # annotation. Only when that is every failure does it re-run them, up to 3 times.
 CAP='job was not acquired by Runner of type hosted even after multiple attempts'
 reruns() { grep -c "^gh run rerun" "$FAKE/calls.log" || true; }
-cap_state() { # check conclusion, annotation message for job 501
-    printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"%s"}]' "$1" >"$FAKE/checks.json"
-    echo '[{"name":"Scan","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"__BRANCH__","id":900,"run_started_at":"2026-12-14T10:00:00Z","check_suite_id":9,"status":"completed","conclusion":"success"},{"name":"iOS","path":".github/workflows/ios.yml","event":"pull_request","head_branch":"__BRANCH__","id":901,"run_started_at":"2026-12-14T10:00:00Z","check_suite_id":10,"status":"completed","conclusion":"cancelled"}]' >"$FAKE/runs.json"
-    echo '[{"id":501,"name":"Build & test (iOS Simulator)","conclusion":"cancelled"}]' >"$FAKE/jobs.json"
+cap_state() { # check conclusion, annotation message for job 501, run status, run conclusion
+    printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"%s","check_suite":{"id":10}}]' "$1" >"$FAKE/checks.json"
+    echo '[{"name":"Scan","path":".github/workflows/scan.yml","event":"pull_request","head_branch":"__BRANCH__","id":900,"run_started_at":"2026-12-14T10:00:00Z","check_suite_id":9,"status":"completed","conclusion":"success"},{"name":"iOS","path":".github/workflows/ios.yml","event":"pull_request","head_branch":"__BRANCH__","id":901,"run_started_at":"2026-12-14T10:00:00Z","check_suite_id":10,"status":"'"${3:-completed}"'","conclusion":"'"${4-$1}"'"}]' >"$FAKE/runs.json"
+    echo '{"901":[{"id":501,"name":"Build & test (iOS Simulator)","conclusion":"'"$1"'"}]}' >"$FAKE/jobs.json"
     printf '{"501":[{"message":"%s"}]}' "$2" >"$FAKE/annotations.json"
-    rm -f "$FAKE"/after_rerun_*.json
+    rm -f "$FAKE"/after_rerun_*.json "$FAKE"/then_*.json "$FAKE"/rerun_then_*.json "$FAKE/jobs_fail"
 }
 land "fix: capacity landing" >/dev/null
 review ready 0 0 landing
 cap_state failure "Process completed with exit code 1."
-sed -i 's/"cancelled"/"failure"/' "$FAKE/runs.json"
-jq '.[0].conclusion = "failure"' "$FAKE/jobs.json" >"$FAKE/j" && mv "$FAKE/j" "$FAKE/jobs.json"
 r0=$(reruns); before=$(merges)
 run --id 200 --merge
 check "a real failure stops it" [ "$status" = 1 ]
@@ -554,7 +559,7 @@ check "a real failure is never re-run" [ "$(reruns)" = "$r0" ]
 check "a real failure merges nothing" [ "$(merges)" = "$before" ]
 
 cap_state cancelled "$CAP"
-echo '[{"id":501,"name":"Build & test (iOS Simulator)","conclusion":"cancelled"},{"id":502,"name":"Unit tests","conclusion":"failure"}]' >"$FAKE/jobs.json"
+echo '{"901":[{"id":501,"name":"Build & test (iOS Simulator)","conclusion":"cancelled"},{"id":502,"name":"Unit tests","conclusion":"failure"}]}' >"$FAKE/jobs.json"
 printf '{"501":[{"message":"%s"}],"502":[{"message":"Process completed with exit code 65."}]}' "$CAP" >"$FAKE/annotations.json"
 r0=$(reruns)
 run --id 200 --merge
@@ -580,13 +585,56 @@ cap_state cancelled "$CAP"
 printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"success"}]' >"$FAKE/after_rerun_checks.json"
 sed 's/"cancelled"/"success"/' "$FAKE/runs.json" >"$FAKE/after_rerun_runs.json"
 before=$(merges); r0=$(reruns)
+: >"$FAKE/calls.log"
 run --id 200 --merge
 check "a capacity-only cancel is re-run, waited for, and merged" [ "$status" = 0 ]
-check "it re-ran the run's failed jobs once" [ "$(reruns)" = "$((r0 + 1))" ]
+check "it re-ran the run's failed jobs once" [ "$(reruns)" = 1 ]
 check "the rerun names the run" grep -q "^gh run rerun 901 --repo $repo --failed$" "$FAKE/calls.log"
 check "it logs the attempt, run and job" grep -q "re-running (attempt 1/3, run 901)" "$T/err"
 check "the log names the job" grep -q "no hosted runner for Build & test (iOS Simulator)" "$T/err"
-check "it merged after the re-run" [ "$(merges)" = "$((before + 1))" ]
+check "it merged after the re-run" grep -q "^gh pr merge" "$FAKE/calls.log"
+
+# A capacity cancel in a run still going: wait for the run, then re-run it.
+land "fix: capacity in a running run" >/dev/null
+review ready 0 0 landing
+cap_state cancelled "$CAP" in_progress ""
+printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"cancelled","check_suite":{"id":10}}]' >"$FAKE/checks.json"
+sed 's/"in_progress","conclusion":""/"completed","conclusion":"cancelled"/' "$FAKE/runs.json" >"$FAKE/then_runs.json"
+printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"success"}]' >"$FAKE/after_rerun_checks.json"
+sed 's/"cancelled"/"success"/' "$FAKE/then_runs.json" >"$FAKE/after_rerun_runs.json"
+: >"$FAKE/calls.log"
+run --id 201 --merge
+check "a capacity cancel in a running run is waited for, then merged" [ "$status" = 0 ]
+check "it never called the run's cancelled job a failure" bash -c "! grep -q 'checks failed' '$T/err'"
+check "it waited for the running run" grep -q "waiting for:.*runs with a capacity-cancelled job" "$T/err"
+check "it merged after waiting" grep -q "^gh pr merge" "$FAKE/calls.log"
+
+# After the re-run the run is queued again, but its old cancelled check lingers.
+land "fix: capacity stale check" >/dev/null
+review ready 0 0 landing
+cap_state cancelled "$CAP"
+echo '{"901":[]}' >"$FAKE/after_rerun_jobs.json"
+sed 's/"completed","conclusion":"cancelled"/"queued","conclusion":""/' "$FAKE/runs.json" >"$FAKE/after_rerun_runs.json"
+printf '[{"name":"Secret scan","status":"completed","conclusion":"success"},{"name":"Build & test (iOS Simulator)","status":"completed","conclusion":"success"}]' >"$FAKE/rerun_then_checks.json"
+sed 's/"queued","conclusion":""/"completed","conclusion":"success"/' "$FAKE/after_rerun_runs.json" >"$FAKE/rerun_then_runs.json"
+: >"$FAKE/calls.log"
+run --id 202 --merge
+check "a re-run still showing its old cancelled check is waited for" [ "$status" = 0 ]
+check "it re-ran once, not again" [ "$(reruns)" = 1 ]
+check "it did not call the stale check a failure" bash -c "! grep -q 'checks failed' '$T/err'"
+
+# GitHub unreadable while looking at the jobs: not a verdict on the checks.
+cap_state cancelled "$CAP"
+touch "$FAKE/jobs_fail"
+before=$(merges); r0=$(reruns)
+land "fix: unreadable jobs" >/dev/null
+review ready 0 0 landing
+run --id 203 --merge
+check "an unreadable jobs endpoint stops it" [ "$status" = 1 ]
+check "it says it could not read the run's jobs" grep -q "could not read jobs/annotations of run 901: PR #.* stays open, run this again" "$T/err"
+check "it does not blame the checks" bash -c "! grep -q 'checks failed' '$T/err'"
+check "it neither re-ran nor merged" [ "$(reruns)" = "$r0" ] && [ "$(merges)" = "$before" ]
+rm -f "$FAKE/jobs_fail"
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

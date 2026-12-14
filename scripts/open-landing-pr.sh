@@ -297,29 +297,54 @@ expected=$(printf '%s\n' "$changed" | python3 "$here/landing-workflows.py" "${me
 capacity_note='job was not acquired by Runner'
 retries=0
 max_retries=3
-# True when every entry of failed[] is a failed job of the newest runs that
-# carries that annotation, or the run itself. Sets rerun_ids and rerun_jobs.
+# Reads the failed jobs of the newest runs. Returns 0 when every entry of
+# failed[] is a failed job carrying that annotation (or its run, or a stale
+# check of a run being re-run), 1 when something else failed, 2 when GitHub
+# could not be read (capacity_err names the run). Sets rerun_ids and rerun_jobs
+# for completed runs, which `gh run rerun --failed` accepts; a run still going
+# only sets waiting=1.
 capacity_only() {
-    local rid rname conclusion jid jname covered=$'\n' f
+    local rid suite rname rstatus conclusion jid jname covered=$'\n' f cname _ cconclusion csuite has
     rerun_ids=()
     rerun_jobs=
-    while IFS=$'\t' read -r rid rname conclusion; do
-        case $conclusion in failure|cancelled|timed_out) ;; *) continue ;; esac
+    waiting=0
+    capacity_err=
+    while IFS=$'\t' read -r rid suite rname rstatus conclusion; do
+        if [ "$rstatus" = completed ]; then
+            case $conclusion in failure|cancelled|timed_out) ;; *) continue ;; esac
+        fi
         failed_jobs=$(gh api --paginate "repos/$repo/actions/runs/$rid/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | [.id, .name] | @tsv') || return 1
-        [ -n "$failed_jobs" ] || return 1
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | [.id, .name] | @tsv') ||
+            { capacity_err=$rid; return 2; }
+        if [ -z "$failed_jobs" ]; then
+            [ "$rstatus" != completed ] || return 1
+            # Re-run just now: the run is going again, its old checks linger.
+            while IFS=$'\t' read -r cname _ cconclusion csuite; do
+                [ -n "$suite" ] && [ "$csuite" = "$suite" ] || continue
+                case $cconclusion in failure|cancelled|timed_out) covered+=$cname$'\n' ;; esac
+            done <<<"$checks"
+            covered+=$rname$'\n'
+            waiting=1
+            continue
+        fi
         while IFS=$'\t' read -r jid jname; do
-            gh api "repos/$repo/check-runs/$jid/annotations" --jq '.[].message' | grep -qF "$capacity_note" || return 1
+            has=$(gh api "repos/$repo/check-runs/$jid/annotations" \
+                --jq "any(.[]; (.message // \"\") | contains(\"$capacity_note\"))") || { capacity_err=$rid; return 2; }
+            [ "$has" = true ] || return 1
             covered+=$jname$'\n'
             rerun_jobs+="$jname, "
         done <<<"$failed_jobs"
         covered+=$rname$'\n'
-        rerun_ids+=("$rid")
-    done < <(cut -f3,5,7 <<<"$runs")
+        if [ "$rstatus" = completed ]; then
+            rerun_ids+=("$rid")
+        else
+            waiting=1
+        fi
+    done < <(cut -f3,4,5,6,7 <<<"$runs")
     for f in "${failed[@]}"; do
         grep -qxF "${f%: *}" <<<"$covered" || return 1
     done
-    [ "${#rerun_ids[@]}" -gt 0 ]
+    [ "${#rerun_ids[@]}" -gt 0 ] || [ "$waiting" = 1 ]
 }
 
 # Waits for a run of every workflow the PR starts (one GitHub registers late
@@ -384,18 +409,26 @@ while :; do
         fi
     done < <(printf '%s\n%s\n%s\n' "$checks" "$statuses" "$(cut -f5- <<<"$runs")")
     if [ "${#failed[@]}" -gt 0 ]; then
-        if capacity_only; then
-            [ "$retries" -lt "$max_retries" ] || die "GitHub found no runner for ${rerun_jobs%, } on ${head:0:7} after $max_retries automatic re-runs: PR #$pr stays open, run this again later"
-            retries=$((retries + 1))
-            say "no hosted runner for ${rerun_jobs%, }: re-running (attempt $retries/$max_retries, run ${rerun_ids[*]})"
-            for rid in "${rerun_ids[@]}"; do
-                gh run rerun "$rid" --repo "$repo" --failed >/dev/null || die "could not re-run run $rid"
-            done
-            last=
-            sleep "$poll"
-            continue
+        rc=0
+        capacity_only || rc=$?
+        [ "$rc" != 2 ] || die "could not read jobs/annotations of run $capacity_err: PR #$pr stays open, run this again"
+        if [ "$rc" = 0 ]; then
+            if [ "${#rerun_ids[@]}" -gt 0 ]; then
+                [ "$retries" -lt "$max_retries" ] || die "GitHub found no runner for ${rerun_jobs%, } on ${head:0:7} after $max_retries automatic re-runs: PR #$pr stays open, run this again later"
+                retries=$((retries + 1))
+                say "no hosted runner for ${rerun_jobs%, }: re-running (attempt $retries/$max_retries, run ${rerun_ids[*]})"
+                for rid in "${rerun_ids[@]}"; do
+                    gh run rerun "$rid" --repo "$repo" --failed >/dev/null || die "could not re-run run $rid"
+                done
+                last=
+                sleep "$poll"
+                continue
+            fi
+            # Runs still going: re-run needs them completed, so keep polling.
+            pending+=("runs with a capacity-cancelled job to finish")
+        else
+            die "checks failed on ${head:0:7}: $(printf '%s; ' "${failed[@]}")PR #$pr stays open: fix it on a new landing, then run this again"
         fi
-        die "checks failed on ${head:0:7}: $(printf '%s; ' "${failed[@]}")PR #$pr stays open: fix it on a new landing, then run this again"
     fi
     [ "$secret_scan" = 1 ] || pending+=("Secret scan")
 
