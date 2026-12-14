@@ -22,7 +22,9 @@
 #    (of each workflow, only its newest run and that run's checks count),
 #    and the Waycar review of that head qualified it as a landing PR with no
 #    P0 or P1 finding. Then it merges with a merge commit pinned to that
-#    head, deletes the branch and fast-forwards local `main`.
+#    head, deletes the branch and fast-forwards local `main`. When every
+#    failed job only lacked a hosted runner ("job was not acquired by
+#    Runner"), it re-runs those jobs and keeps waiting, at most 3 times.
 #
 # Run it again with the same --id to resume, or to update the PR after a fix
 # landed. It stops loudly and leaves the PR open when the head moves, a check
@@ -289,6 +291,62 @@ merged=$(git merge-tree --write-tree "refs/remotes/$remote/main" "$head") || die
 expected=$(printf '%s\n' "$changed" | python3 "$here/landing-workflows.py" "${merged%%$'\n'*}") ||
     die "could not read the workflows of PR #$pr's merge"
 
+# GitHub ends a job as cancelled, with this annotation, when its hosted runner
+# pool had no capacity (run 49387619262, 2026-12-14). Nothing ran, so a re-run
+# is safe, at most $max_retries times per landing.
+capacity_note='job was not acquired by Runner'
+retries=0
+max_retries=3
+# Reads the failed jobs of the newest runs. Returns 0 when every entry of
+# failed[] is a failed job carrying that annotation (or its run, or a stale
+# check of a run being re-run), 1 when something else failed, 2 when GitHub
+# could not be read (capacity_err names the run). Sets rerun_ids and rerun_jobs
+# for completed runs, which `gh run rerun --failed` accepts; a run still going
+# only sets waiting=1.
+capacity_only() {
+    local rid suite rname rstatus conclusion jid jname covered=$'\n' f cname _ cconclusion csuite has
+    rerun_ids=()
+    rerun_jobs=
+    waiting=0
+    capacity_err=
+    while IFS=$'\t' read -r rid suite rname rstatus conclusion; do
+        if [ "$rstatus" = completed ]; then
+            case $conclusion in failure|cancelled|timed_out) ;; *) continue ;; esac
+        fi
+        failed_jobs=$(gh api --paginate "repos/$repo/actions/runs/$rid/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | [.id, .name] | @tsv') ||
+            { capacity_err=$rid; return 2; }
+        if [ -z "$failed_jobs" ]; then
+            [ "$rstatus" != completed ] || return 1
+            # Re-run just now: the run is going again, its old checks linger.
+            while IFS=$'\t' read -r cname _ cconclusion csuite; do
+                [ -n "$suite" ] && [ "$csuite" = "$suite" ] || continue
+                case $cconclusion in failure|cancelled|timed_out) covered+=$cname$'\n' ;; esac
+            done <<<"$checks"
+            covered+=$rname$'\n'
+            waiting=1
+            continue
+        fi
+        while IFS=$'\t' read -r jid jname; do
+            has=$(gh api "repos/$repo/check-runs/$jid/annotations" \
+                --jq "any(.[]; (.message // \"\") | contains(\"$capacity_note\"))") || { capacity_err=$rid; return 2; }
+            [ "$has" = true ] || return 1
+            covered+=$jname$'\n'
+            rerun_jobs+="$jname, "
+        done <<<"$failed_jobs"
+        covered+=$rname$'\n'
+        if [ "$rstatus" = completed ]; then
+            rerun_ids+=("$rid")
+        else
+            waiting=1
+        fi
+    done < <(cut -f3,4,5,6,7 <<<"$runs")
+    for f in "${failed[@]}"; do
+        grep -qxF "${f%: *}" <<<"$covered" || return 1
+    done
+    [ "${#rerun_ids[@]}" -gt 0 ] || [ "$waiting" = 1 ]
+}
+
 # Waits for a run of every workflow the PR starts (one GitHub registers late
 # is waited for, not missed), for every check run, commit status and
 # workflow run of the head to pass, and for the Waycar review of that head.
@@ -350,7 +408,28 @@ while :; do
             [ "$name/$conclusion" != "Secret scan/success" ] || secret_scan=1
         fi
     done < <(printf '%s\n%s\n%s\n' "$checks" "$statuses" "$(cut -f5- <<<"$runs")")
-    [ "${#failed[@]}" = 0 ] || die "checks failed on ${head:0:7}: $(printf '%s; ' "${failed[@]}")PR #$pr stays open: fix it on a new landing, then run this again"
+    if [ "${#failed[@]}" -gt 0 ]; then
+        rc=0
+        capacity_only || rc=$?
+        [ "$rc" != 2 ] || die "could not read jobs/annotations of run $capacity_err: PR #$pr stays open, run this again"
+        if [ "$rc" = 0 ]; then
+            if [ "${#rerun_ids[@]}" -gt 0 ]; then
+                [ "$retries" -lt "$max_retries" ] || die "GitHub found no runner for ${rerun_jobs%, } on ${head:0:7} after $max_retries automatic re-runs: PR #$pr stays open, run this again later"
+                retries=$((retries + 1))
+                say "no hosted runner for ${rerun_jobs%, }: re-running (attempt $retries/$max_retries, run ${rerun_ids[*]})"
+                for rid in "${rerun_ids[@]}"; do
+                    gh run rerun "$rid" --repo "$repo" --failed >/dev/null || die "could not re-run run $rid"
+                done
+                last=
+                sleep "$poll"
+                continue
+            fi
+            # Runs still going: re-run needs them completed, so keep polling.
+            pending+=("runs with a capacity-cancelled job to finish")
+        else
+            die "checks failed on ${head:0:7}: $(printf '%s; ' "${failed[@]}")PR #$pr stays open: fix it on a new landing, then run this again"
+        fi
+    fi
     [ "$secret_scan" = 1 ] || pending+=("Secret scan")
 
     # The review comment the PR sweeper writes as its GitHub App, edited in
