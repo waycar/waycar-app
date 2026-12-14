@@ -15,6 +15,17 @@ Entries reference the issue that motivated them.
 
 - The agent list is much faster with many agents. Each update now does
   about 15 times less work, so the list and search stay smooth.
+- Long chats open about 6 times faster. A chat shows your newest 40
+  messages first, and older ones appear as you scroll up.
+- The spinning Working orb now costs almost nothing to show, so a list
+  full of working agents uses less battery and scrolls more smoothly.
+- Opening an omp agent again no longer downloads its whole session file to
+  show its usage. The usage strip appears sooner, uses less data, and the
+  screen no longer stutters while it loads.
+- Codex and OpenCode chats use much less data while the agent works. Each
+  check for new messages asks for a small page first.
+- Waycar does less work at launch: it no longer reads every saved chat to
+  find old ones to delete.
 
 ### Fixed
 

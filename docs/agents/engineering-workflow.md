@@ -312,6 +312,18 @@ When a coordinator splits one change across workers:
   point, grep every consumer of it and of its side effects: a screen can
   host unrelated controls, a store can be the only caller of an app-wide
   setup. Sweep by the feature's type names; a plain word over-matches.
+- **Measure speed in a throwaway commit.** Put the benchmark test and
+  `SWIFT_OPTIMIZATION_LEVEL: "-O"` on the Waycar target's `project.yml`
+  settings in a commit you never land, run it through `mac_run` at that sha,
+  and read tagged lines (`print("BENCH …")`) from
+  `/tmp/mac-run-logs/<id>.log`. That runs app code at `-O` under `test-app`
+  while the test target stays `-Onone`: `-O` on every target, or `-O` plus
+  whole-module in Debug, crashes Swift 6.4.2 compiling the tests. Count
+  main-thread time with `clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)` on
+  the main actor, not wall gaps, which include work moved off main. A
+  hosted `UIHostingController` in `makeTestWindow` measures a view's first
+  layout, or an animation's CPU per second over a few seconds. For a
+  package, `swift test -c release -Xswiftc -enable-testing --filter <Suite>`.
 - **Say what did not run.** A host without Xcode cannot compile the app, a
   build is not a test run, and a local server is not a deploy.
 - **UI proof stays out of the commit.** Use a throwaway hosted test
@@ -608,8 +620,11 @@ When a coordinator splits one change across workers:
   `plugin/THIRD-PARTY-LICENSES` or bumps the plugin version, so it fails
   the Plugin version guard and `plugin-licenses.py --check`. Push the fix
   onto Dependabot's branch: bump the plugin patch version (both tomls,
-  `cargo update -p waycar --offline`, `currentVersion`), run
-  `python3 scripts/plugin-licenses.py`, then the Before submit plugin checks;
+  `cargo update -p waycar --offline`, `currentVersion`; after it,
+  `git diff plugin/Cargo.lock` shows only the `waycar` version line, and an
+  offline update that cannot find the bumped crates passes once an online
+  cargo call such as `plugin-licenses.py`'s `cargo metadata` fetched them),
+  run `python3 scripts/plugin-licenses.py`, then the Before submit plugin checks;
   review, wait for green and squash-merge the PR. Keep that branch to the
   bump and what it needs: the run-learnings entry and any doc edits land
   through `workspace submit`, or the PR sweeper treats it as a human PR and
