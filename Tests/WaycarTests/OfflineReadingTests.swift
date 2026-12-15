@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Waycar
 
@@ -90,6 +92,184 @@ struct ChatTranscriptMergeTests {
         #expect(
             ChatTranscriptMerge.merged(
                 cached: list, incoming: [], isWholeList: true, truncated: false) == list)
+    }
+}
+
+/// Which messages the chat view and the offline reader build: the newest
+/// page, and a page more each time the reader nears the top.
+@Suite("Chat message window")
+struct ChatMessageWindowTests {
+    private func shownIDs(_ window: ChatMessageWindow, _ messages: [ChatTranscriptMessage]) -> [String] {
+        window.shown(messages).map(\.id)
+    }
+
+    private func ids(_ range: Range<Int>) -> [String] {
+        range.map { "m\($0)" }
+    }
+
+    @Test func aChatOfAPageOrLessShowsEveryMessageAsBefore() {
+        for count in [0, 1, 39, 40] {
+            let messages = transcriptMessages(0..<count)
+            var window = ChatMessageWindow()
+            #expect(shownIDs(window, messages) == ids(0..<count))
+            #expect(!window.hasOlder(in: messages))
+            window.revealOlder(in: messages)
+            #expect(window == ChatMessageWindow())
+        }
+    }
+
+    @Test func aLongChatOpensWithItsNewestFortyMessages() {
+        let messages = transcriptMessages(0..<300)
+        let window = ChatMessageWindow()
+        #expect(shownIDs(window, messages) == ids(260..<300))
+        #expect(window.hasOlder(in: messages))
+        #expect(shownIDs(window, transcriptMessages(0..<41)) == ids(1..<41))
+    }
+
+    @Test func eachRevealAddsTheFortyAboveUntilEveryMessageShows() {
+        let messages = transcriptMessages(0..<300)
+        var window = ChatMessageWindow()
+        for reveal in 1...6 {
+            window.revealOlder(in: messages)
+            #expect(shownIDs(window, messages) == ids((260 - 40 * reveal)..<300))
+            #expect(window.hasOlder(in: messages))
+        }
+        // The last reveal takes the 20 that are left.
+        window.revealOlder(in: messages)
+        #expect(shownIDs(window, messages) == ids(0..<300))
+        #expect(!window.hasOlder(in: messages))
+        let everything = window
+        window.revealOlder(in: messages)
+        #expect(window == everything)
+    }
+
+    @Test func aMessageAppendedAtTheBottomJoinsTheWindowAndNothingAboveMoves() {
+        // The opening page follows the newest message.
+        let opened = ChatMessageWindow()
+        #expect(shownIDs(opened, transcriptMessages(0..<301)) == ids(261..<301))
+        // Once older messages show, the oldest of them stays the top.
+        var revealed = ChatMessageWindow()
+        revealed.revealOlder(in: transcriptMessages(0..<300))
+        #expect(shownIDs(revealed, transcriptMessages(0..<300)) == ids(220..<300))
+        #expect(shownIDs(revealed, transcriptMessages(0..<305)) == ids(220..<305))
+        // A reveal after the append goes on from that top.
+        revealed.revealOlder(in: transcriptMessages(0..<305))
+        #expect(shownIDs(revealed, transcriptMessages(0..<305)) == ids(180..<305))
+    }
+
+    @Test func aListThatShrinksOrIsReplacedStillShowsItsNewestMessages() {
+        var window = ChatMessageWindow()
+        window.revealOlder(in: transcriptMessages(0..<300))
+        // Another conversation replaced the list: its newest page.
+        let other = transcriptMessages(1_000..<1_300)
+        #expect(shownIDs(window, other) == ids(1_260..<1_300))
+        #expect(window.hasOlder(in: other))
+        // A list without the top message that fits a page shows whole.
+        #expect(shownIDs(window, transcriptMessages(0..<30)) == ids(0..<30))
+        #expect(!window.hasOlder(in: transcriptMessages(0..<30)))
+        // One that still holds it shows from there, whichever end shrank.
+        #expect(shownIDs(window, transcriptMessages(200..<250)) == ids(220..<250))
+        #expect(shownIDs(window, transcriptMessages(0..<230)) == ids(220..<230))
+        // An empty list shows nothing and reveals nothing.
+        #expect(shownIDs(window, []).isEmpty)
+        #expect(!window.hasOlder(in: []))
+        var emptied = window
+        emptied.revealOlder(in: [])
+        #expect(emptied == window)
+        // A new window opens at the newest page again.
+        #expect(shownIDs(ChatMessageWindow(), transcriptMessages(0..<300)) == ids(260..<300))
+    }
+
+    private func metrics(
+        offset: CGFloat, insetTop: CGFloat = 116, viewport: CGFloat = 746, height: CGFloat = 15_000
+    ) -> ChatMessageWindow.ScrollMetrics {
+        ChatMessageWindow.ScrollMetrics(
+            offset: offset, insetTop: insetTop, viewportHeight: viewport, contentHeight: height)
+    }
+
+    @Test func thePageAboveIsBuiltWithinTwoScreensOfTheTop() {
+        // At the very top the offset is minus the top inset; pulled past it, less.
+        #expect(metrics(offset: -146).isNearTop)
+        #expect(metrics(offset: -116).isNearTop)
+        #expect(metrics(offset: 1_375).isNearTop)
+        #expect(!metrics(offset: 1_376).isNearTop)
+        #expect(!metrics(offset: 9_000).isNearTop)
+    }
+
+    @Test func aPageArrivingAboveLeavesTheRowsOnScreenWhereTheyWere() {
+        // 15 900 points of rows arrived above a reader 1 085 points down; the
+        // scroll view's own anchor had already moved it to the bottom.
+        let before = metrics(offset: 1_085, height: 15_331)
+        let restored = ChatMessageWindow.restored(
+            before: before, after: metrics(offset: 30_391, height: 31_231))
+        let expected: CGFloat = 1_085 + 15_900
+        #expect(restored.offset == expected)
+        #expect(restored.contentHeight == 31_231)
+        // As far from the end of the content as before.
+        #expect(restored.contentHeight - restored.offset == before.contentHeight - before.offset)
+        // `ScrollPosition` counts from below the top inset.
+        #expect(restored.scrollPositionY == expected + 116)
+        // Far from the top now: no page follows. A short page leaves the
+        // reader near the top, so the next one does.
+        #expect(!restored.isNearTop)
+        let short = ChatMessageWindow.restored(
+            before: metrics(offset: -116, height: 15_331), after: metrics(offset: 14_000, height: 16_000))
+        #expect(short.offset == 553)
+        #expect(short.isNearTop)
+    }
+}
+
+/// A chat's notices are about the chat now: a long transcript shows a failed
+/// refresh or a plugin to update at once, while its history window holds
+/// only the newest page (PR #58 review).
+@MainActor
+@Suite("Chat notices in a long transcript", .serialized)
+struct ChatLongTranscriptNoticeTests {
+    private func hostedLabels(
+        readFailure: any Error, until availability: ChatTranscriptStore.Availability
+    ) async throws -> [String] {
+        let agent = ConsoleAgent(hostID: UUID(), hostName: "Host", agent: Agent(
+            terminalID: "terminal", kind: "claude", title: "Task", status: .idle,
+            workspaceID: "w1", tabID: "w1:t1", paneID: "w1:p1", cwd: "/work", revision: 0),
+            workspaceLabel: nil, repositoryCheckout: nil)
+        let transcript = ChatTranscriptStore(
+            read: { _ in throw readFailure }, readScreen: { "" }, sendKeys: { _ in },
+            initialStatus: .idle, statusUpdates: nil,
+            cachedMessages: transcriptMessages(0..<(3 * ChatMessageWindow.pageSize)),
+            retryDelays: [])
+        let composer = AgentComposerStore(target: "w1:p1") { _ in throw CancellationError() }
+        let view = NavigationStack {
+            ChatAgentView(
+                agent: agent, transcript: transcript, composer: composer, greeting: "Hello",
+                loadMedia: { _ in throw CancellationError() }, onShowTerminal: {})
+        }
+        let controller = UIHostingController(rootView: view)
+        let window = try await makeTestWindow(
+            frame: CGRect(x: 0, y: 0, width: 440, height: 956), rootViewController: controller)
+        defer {
+            transcript.stop()
+            window.isHidden = true
+        }
+        try await waitUntil("the read should fail") { transcript.availability == availability }
+        try await DisplayTickMonitor.shared.waitForTicks(10)
+        let labels = OpenCodeConsoleChatTests.accessibilityLabels(in: try #require(controller.view))
+        // Still the newest page only: the oldest message waits above it.
+        #expect(labels.contains { $0.contains("message \(3 * ChatMessageWindow.pageSize - 1)") })
+        #expect(!labels.contains { $0.contains("message 0") })
+        return labels
+    }
+
+    @Test func aFailedRefreshShowsWhileOlderMessagesWait() async throws {
+        let labels = try await hostedLabels(
+            readFailure: TransportError.timedOut,
+            until: .failed(TransportError.timedOut.presentation.message))
+        #expect(labels.contains("Can't refresh"))
+    }
+
+    @Test func anOutdatedPluginShowsItsUpdateWhileOlderMessagesWait() async throws {
+        let labels = try await hostedLabels(
+            readFailure: ChatTranscriptError.readerUnavailable, until: .pluginOutdated)
+        #expect(labels.contains("Update the Waycar plugin on Host to see replies here."))
     }
 }
 

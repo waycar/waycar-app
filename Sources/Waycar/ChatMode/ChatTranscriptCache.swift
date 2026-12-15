@@ -315,28 +315,31 @@ final class ChatTranscriptCache: Sendable {
         perform(state.withLock { $0.handle(.retained(hostIDs)) })
     }
 
-    /// Deletes files saved more than `age` before `now()`, and any that no
-    /// longer decode. Held copies of deleted files are forgotten too.
+    /// Deletes files saved more than `age` before `now()`, using the file
+    /// date written with `savedAt`. Only expired files are opened to learn
+    /// their key; fresh corrupt files are left for the read path to delete.
+    /// Held copies of deleted files are forgotten too.
     func prune(olderThan age: Duration) {
         let cutoff = now().addingTimeInterval(-Self.seconds(age))
         queue.async { [self] in
             let manager = FileManager.default
             guard
                 let enumerator = manager.enumerator(
-                    at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+                    at: directory, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey])
             else { return }
             for case let url as URL in enumerator where url.pathExtension == "json" {
+                guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate, modified < cutoff else { continue }
                 // Locked device: leave the file for a later launch.
                 guard let data = try? Data(contentsOf: url) else { continue }
                 guard
                     let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
                     envelope.version == Self.formatVersion,
-                    let savedAt = ChatModeTimestamp.date(from: envelope.savedAt)
+                    ChatModeTimestamp.date(from: envelope.savedAt) != nil
                 else {
                     try? manager.removeItem(at: url)
                     continue
                 }
-                guard savedAt < cutoff else { continue }
                 try? manager.removeItem(at: url)
                 let key = Key(
                     hostID: envelope.hostID, paneID: envelope.paneID,
@@ -428,6 +431,8 @@ final class ChatTranscriptCache: Sendable {
                 launchedAt: key.launchedAt, identity: identity, messages: messages.map(MessageDTO.init))
             let data = try JSONEncoder().encode(envelope)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try FileManager.default.setAttributes(
+                [.modificationDate: savedAt], ofItemAtPath: url.path(percentEncoded: false))
         } catch {
             // Expected while the device is locked; the next change retries.
             Self.log.debug("Chat transcript cache write skipped: \(error.localizedDescription)")

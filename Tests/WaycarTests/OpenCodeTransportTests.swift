@@ -383,6 +383,40 @@ struct OpenCodeTransportTests {
         try await transport.close()
     }
 
+    @Test(arguments: ["m1", "m150", "gone", nil] as [String?])
+    func transcriptPageSizesKeepTheCatchUpReach(after: String?) async throws {
+        let (transport, server, _) = try await Self.open(Self.handler(
+            sessions: { [Self.session("ses_a")] }, extra: { request in
+                guard request.route == "/api/session/ses_a/message" else { return nil }
+                let query = URLComponents(string: "?" + request.query)?.queryItems ?? []
+                let limit = query.first { $0.name == "limit" }?.value.flatMap(Int.init) ?? 0
+                let offset = query.first { $0.name == "cursor" }?.value.flatMap(Int.init) ?? 0
+                // User messages stay distinct in the shared builder, so the
+                // cursor and the entire catch-up reach are visible here.
+                let items = (offset..<(offset + limit)).map { index in JSONValue.object([
+                    "id": .string("m\(index)"), "type": .string("user"), "text": .string("prompt \(index)")]) }
+                return Self.list(items, next: String(offset + limit))
+            }))
+        let snapshot = try await transport.readChatTranscript(ChatTranscriptRequest(
+            paneID: "opencode:ses_a", kind: "opencode", sessionKind: nil, sessionValue: nil,
+            cwd: nil, launchedAt: nil, status: nil, after: after))
+        let queries = await server.requests("GET", "/api/session/ses_a/message").map(\.query)
+        let expected: [String]
+        switch after {
+        case "m1": expected = ["limit=20&order=desc"]
+        case "m150": expected = ["limit=20&order=desc", "limit=100&cursor=20", "limit=100&cursor=120"]
+        case nil: expected = ["limit=100&order=desc", "limit=100&cursor=100", "limit=100&cursor=200", "limit=100&cursor=300"]
+        default: expected = ["limit=20&order=desc", "limit=100&cursor=20", "limit=100&cursor=120",
+                             "limit=100&cursor=220", "limit=100&cursor=320"]
+        }
+        #expect(queries == expected)
+        #expect(snapshot.header.afterFound == (after != "gone"))
+        #expect(snapshot.header.truncated)
+        #expect(snapshot.messages.last?.id == "m0")
+        #expect(snapshot.messages.count == (after == "m1" ? 1 : after == "m150" ? 150 : after == nil ? 400 : 420))
+        try await transport.close()
+    }
+
     @Test("A reply that grows in one assistant message reaches the Chat in full on the next incremental read")
     @MainActor
     func growingReplyOnIncrementalRead() async throws {

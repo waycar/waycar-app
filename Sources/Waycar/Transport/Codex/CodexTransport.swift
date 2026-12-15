@@ -346,8 +346,12 @@ actor CodexTransport: Transport {
         var cursor: String?
         var cursors: Set<String> = []
         var pages = 0
+        // Incremental polls usually need only the newest few turns. Keep an
+        // extra page so the small first read can still reach 200 turns.
+        let pageLimit = request.after == nil ? 4 : 5
         repeat {
-            var params: [String: JSONValue] = ["threadId": .string(id), "limit": .number(Double(min(50, 200 - turns.count)))]
+            let pageSize = request.after != nil && pages == 0 ? 4 : 50
+            var params: [String: JSONValue] = ["threadId": .string(id), "limit": .number(Double(min(pageSize, 200 - turns.count)))]
             if let cursor { params["cursor"] = .string(cursor) }
             let page: JSONValue
             do {
@@ -369,11 +373,14 @@ actor CodexTransport: Transport {
             }
             turns.append(contentsOf: values.prefix(200 - turns.count))
             cursor = page["nextCursor"]?.stringValue
-            if let after = request.after,
-               CodexSnapshotBuilder.transcript(turns: turns, truncated: cursor != nil, after: after).header.afterFound { break }
-            if let cursor, !cursors.insert(cursor).inserted { break }
-        } while cursor != nil && turns.count < 200 && pages < 4
-        return CodexSnapshotBuilder.transcript(turns: turns, truncated: cursor != nil, after: request.after)
+            let repeatedCursor = cursor.map { !cursors.insert($0).inserted } ?? false
+            let lastPage = cursor == nil || turns.count == 200 || pages == pageLimit || repeatedCursor
+            if request.after != nil || lastPage {
+                let snapshot = CodexSnapshotBuilder.transcript(
+                    turns: turns, truncated: cursor != nil, after: request.after)
+                if lastPage || snapshot.header.afterFound { return snapshot }
+            }
+        } while true
     }
 
     func pendingAgentRequests(target: String) async throws -> [AgentPendingRequest] {

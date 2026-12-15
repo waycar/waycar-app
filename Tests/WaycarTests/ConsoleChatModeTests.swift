@@ -629,6 +629,8 @@ struct ConsoleChatModeTests {
         try await waitUntil("the old terminal's Agent should be recorded as closed") {
             store.closedSessions.sessions.count == 1
         }
+        // Recorded as the snapshot lands; the rows follow at the refresh.
+        store.settlePendingRebuild()
         #expect(store.chatMode.marker(for: id) == launched)
         let waiting = try #require(store.agents.first { $0.id == id })
         #expect(!store.isChatMode(waiting), "nothing ties the new terminal to the chat yet")
@@ -668,6 +670,7 @@ struct ConsoleChatModeTests {
         try await waitUntil("the old terminal's Agent should be recorded as closed") {
             store.closedSessions.sessions.count == 1
         }
+        store.settlePendingRebuild()
         #expect(store.chatMode.marker(for: id) == launched)
         let shell = try #require(store.agents.first { $0.id == id })
         #expect(shell.isShell)

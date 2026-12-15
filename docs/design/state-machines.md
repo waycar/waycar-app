@@ -3147,6 +3147,39 @@ stateDiagram-v2
     used --> [*]: captured, row unlisted, snapshot, or forgotten
 ```
 
+### ConsoleRebuildMachine
+
+- **File:** `Sources/Waycar/Console/ConsoleStore.swift`
+- **Owner:** `ConsoleStore` feeds it the projection changes that keep a
+  projection's shape (`ProjectionShape`: connection status, verification,
+  generation, sync failure, its rows' panes, archived sessions) and show no
+  activity on an unread-marked Agent; any other change rebuilds at once. It
+  feeds every `rebuild()` too, and asks `ConsoleRebuildPacing` for the
+  refresh: the next
+  frame of `ScreenRefreshTicker` (a display link that runs only while a
+  rebuild waits), plus a 25 ms fallback for when no frame comes (the
+  background, no screen), which withdraws the frame waiter. Store steps that act on the published state
+  settle a pending rebuild first (`settlePendingRebuild`, `reorderAgents`).
+- **States:** `settled`, `pending(token)`.
+- **Events:** `changed`, `refreshed(token)`, `rebuilding`.
+- **Effects:** `awaitRefresh(token)`, `rebuild`. The first change since the
+  last rebuild asks for one refresh; every later one joins it. A rebuild the
+  store runs at once settles it, and the refresh it asked for then arrives
+  with a stale token, as does the second of the frame and the fallback.
+- **Tests:** `ConsoleRebuildMachineTests`, `ConsoleStoreTests` (a burst of
+  status changes reaches the list in one rebuild).
+- **Catalogue:** CONSOLE-26.
+
+```mermaid
+stateDiagram-v2
+    [*] --> settled
+    settled --> pending: changed / awaitRefresh(token)
+    pending --> pending: changed
+    pending --> settled: refreshed(token) / rebuild
+    pending --> settled: rebuilding
+    settled --> settled: stale refreshed, rebuilding
+```
+
 **Attach and terminal**
 
 ### TerminalRecoveryGenerationMachine
@@ -6433,6 +6466,7 @@ audit's IDs (CS-01, ES-04 and so on) appear only in notes.
 | CONSOLE-23 | Session usage follower | `Sources/Waycar/Console/AgentSessionUsageStore.swift` | implicit | H/M | converted → `SessionUsageFollowMachine`; clear-leaves-refresh-current and lookup-slot races kept, pinned in `AgentSessionUsageLifecycleTests` | P2b |
 | CONSOLE-24 | Git branch follower | `Sources/Waycar/Console/AgentGitBranchStore.swift` | implicit | M/M | leave: caller-cancelled read | — |
 | CONSOLE-25 | Host Tools offer snooze | `Sources/Waycar/Console/WaycarPluginNotice.swift` | implicit | M/L | leave: preference, not a lifecycle | — |
+| CONSOLE-26 | Console rebuild pacing (one rebuild per screen refresh) | `Sources/Waycar/Console/ConsoleStore.swift` | explicit | M/M | explicit → `ConsoleRebuildMachine`; the frame ticker's waiter list is effects only | — |
 
 ### Attach and terminal
 

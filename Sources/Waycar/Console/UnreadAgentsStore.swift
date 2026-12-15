@@ -178,6 +178,17 @@ final class UnreadAgentsStore {
         return !stale.isEmpty
     }
 
+    /// Whether one Host backend's verified rows show activity on a marked
+    /// Agent: a row no longer Idle, whose mark the next `reconcile` clears.
+    func seesActivity(
+        hostID: Host.ID, backend: HostBackend, agents: [String: ConsoleAgent]
+    ) -> Bool {
+        entries.contains { id, entry in
+            id.hostID == hostID && entry.scopeBackend == backend
+                && agents[id.paneID].map { $0.agent.status != .idle } == true
+        }
+    }
+
     /// Drops the marks of Hosts no longer in the catalog.
     func retainHosts(_ hostIDs: Set<Host.ID>) {
         let kept = entries.filter { hostIDs.contains($0.key.hostID) }

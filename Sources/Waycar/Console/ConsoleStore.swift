@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import QuartzCore
 import Synchronization
 import os
 
@@ -21,6 +22,130 @@ struct AgentOneShot<Value> {
         guard let note = pending, note.id == id else { return nil }
         pending = nil
         return now.timeIntervalSince(note.at) <= lifetime ? note.value : nil
+    }
+}
+
+/// Paces the Console's rebuild to the screen: a projection's change marks
+/// it pending and asks for the next refresh, and that refresh rebuilds once
+/// for every change since. A rebuild the store runs itself (a user's action,
+/// a lifecycle step) settles a pending one; the refresh it asked for then
+/// comes with a stale token and is ignored.
+struct ConsoleRebuildMachine: StateMachine {
+    enum State: Equatable, Sendable {
+        /// The published state holds every projection change.
+        case settled
+        /// A projection changed since the last rebuild; the refresh asked
+        /// for under `token` rebuilds.
+        case pending(token: UInt64)
+    }
+
+    enum Event: Equatable, Sendable {
+        /// A projection published a change.
+        case changed
+        /// The refresh asked for under the token came: a screen frame, or
+        /// the fallback when no frame comes first.
+        case refreshed(UInt64)
+        /// A rebuild began, whatever asked for it.
+        case rebuilding
+    }
+
+    enum Effect: Equatable, Sendable {
+        case awaitRefresh(UInt64)
+        case rebuild
+    }
+
+    private(set) var state: State = .settled
+    private var lastToken: UInt64 = 0
+
+    var isPending: Bool {
+        if case .pending = state { true } else { false }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch (state, event) {
+        case (.settled, .changed):
+            lastToken &+= 1
+            state = .pending(token: lastToken)
+            return [.awaitRefresh(lastToken)]
+        case (.pending, .changed):
+            return []
+        case (.pending(let token), .refreshed(let refreshed)):
+            guard refreshed == token else { return [] }
+            state = .settled
+            return [.rebuild]
+        case (.settled, .refreshed):
+            return []
+        case (.pending, .rebuilding):
+            state = .settled
+            return []
+        case (.settled, .rebuilding):
+            return []
+        }
+    }
+}
+
+/// When a paced Console rebuild runs (`ConsoleRebuildMachine`): `schedule`
+/// calls its argument at the next screen refresh, and again after a short
+/// fallback for when no frame comes (the app in the background, or no
+/// screen). The machine takes the first call and ignores the other. A value,
+/// like `ConsoleStore.Countdown`, so tests can call it back by hand.
+struct ConsoleRebuildPacing {
+    let schedule: @MainActor (_ refreshed: @escaping @MainActor @Sendable () -> Void) -> Void
+
+    /// Longer than a 60 Hz frame, so the frame normally comes first.
+    static let fallback: Duration = .milliseconds(25)
+
+    /// The fallback also withdraws the frame waiter, so waiters cannot
+    /// pile up while no frames come.
+    static var screenRefresh: ConsoleRebuildPacing {
+        ConsoleRebuildPacing { refreshed in
+            let ticker = ScreenRefreshTicker.shared
+            let waiter = ticker.next(refreshed)
+            Task { @MainActor in
+                try? await Task.sleep(for: ConsoleRebuildPacing.fallback)
+                ticker.withdraw(waiter)
+                refreshed()
+            }
+        }
+    }
+}
+
+/// Calls each waiter once, at the start of the next screen refresh. Its
+/// display link runs only while someone waits.
+@MainActor
+final class ScreenRefreshTicker: NSObject {
+    static let shared = ScreenRefreshTicker()
+
+    private var link: CADisplayLink?
+    private var waiters: [(id: UInt64, call: @MainActor @Sendable () -> Void)] = []
+    private var lastID: UInt64 = 0
+
+    func next(_ waiter: @escaping @MainActor @Sendable () -> Void) -> UInt64 {
+        lastID &+= 1
+        waiters.append((lastID, waiter))
+        if let link {
+            link.isPaused = false
+        } else {
+            let link = CADisplayLink(target: self, selector: #selector(refresh))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        return lastID
+    }
+
+    /// Drops a waiter not called yet; a no-op once it was.
+    func withdraw(_ id: UInt64) {
+        waiters.removeAll { $0.id == id }
+        if waiters.isEmpty { link?.isPaused = true }
+    }
+
+    /// A waiter may wait again (a rebuild that changes a projection): it
+    /// is called at the frame after.
+    @objc private func refresh() {
+        link?.isPaused = true
+        let due = waiters
+        waiters.removeAll()
+        for waiter in due { waiter.call() }
     }
 }
 
@@ -325,6 +450,7 @@ final class ConsoleStore {
     let backendPreferences: HostBackendPreferences
     let sidebarSnapshots = HerdrSidebarSnapshotStore()
     let agentTerminals: AgentTerminalCache
+    @ObservationIgnored private var sessionUsageStores = AgentSessionUsageRegistry()
     @ObservationIgnored private var terminalSnapshotRevisions: [ConsoleScope: UInt64] = [:]
     @ObservationIgnored private var terminalTransportGenerations: [ConsoleScope: UInt64] = [:]
     @ObservationIgnored private let inventoryCache: ConsoleInventoryCache?
@@ -378,6 +504,36 @@ final class ConsoleStore {
     @ObservationIgnored private var tabCloseTasks: [ConsoleAgent.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private let tabCloseUndoWindow: Countdown
     @ObservationIgnored private let rowDepartureWindow: Countdown
+    /// Projection changes reach the published state at the next screen
+    /// refresh, all of them in one rebuild (`ConsoleRebuildMachine`),
+    /// unless they change a projection's shape (`projectionDidChange`).
+    @ObservationIgnored private var rebuildPace = ConsoleRebuildMachine()
+    @ObservationIgnored private let rebuildPacing: ConsoleRebuildPacing
+    /// Each projection's shape as the last rebuild published it.
+    @ObservationIgnored private var rebuiltShapes: [ConsoleScope: ProjectionShape] = [:]
+
+    /// What a projection's change rebuilds at once for: its connection
+    /// (status, verification, generation, sync failure) and what it lists
+    /// (its rows' panes and its archived sessions). Everything that settles
+    /// against the rows follows each such step: Chat Marker verifications,
+    /// Closed Session links, mosh generations, verification waiters.
+    private struct ProjectionShape: Equatable {
+        let status: EventsSessionStatus?
+        let isAwaitingSnapshot: Bool
+        let transportGeneration: UInt64
+        let syncError: String?
+        let paneIDs: Set<String>
+        let archivedSessionIDs: [String]
+
+        @MainActor init(_ projection: HostConsoleProjection) {
+            status = projection.status
+            isAwaitingSnapshot = projection.isAwaitingSnapshot
+            transportGeneration = projection.transportGeneration
+            syncError = projection.syncError
+            paneIDs = Set(projection.agentsByPane.keys)
+            archivedSessionIDs = projection.archivedSessions.map(\.sessionID)
+        }
+    }
     /// `tab.close` failure text from a countdown that ran out; non-nil shows
     /// the Console's error alert.
     var tabCloseFailure: String?
@@ -528,6 +684,8 @@ final class ConsoleStore {
     ///   - tabCloseUndoWindow: how long a swiped Close stays undoable.
     ///   - rowDepartureWindow: how long the rows a sent swiped Close took
     ///     stay listed in the index, lifting away.
+    ///   - rebuildPacing: when the rebuild a projection's change asks for
+    ///     runs: the next screen refresh (`projectionDidChange`).
     ///   - makeSession: one backend's events session for a Host; nil is the
     ///     production SSH factory, remembering what each Host's connections
     ///     prove (`$HOME`, protocol version) in `inventoryCache`.
@@ -554,6 +712,7 @@ final class ConsoleStore {
         verificationTimeout: Countdown = .after(SSHTransportSettings.defaultRequestTimeout),
         tabCloseUndoWindow: Countdown = .after(.seconds(ConsoleStore.tabCloseUndoSeconds)),
         rowDepartureWindow: Countdown = .after(ConsoleStore.rowDepartureHold),
+        rebuildPacing: ConsoleRebuildPacing = .screenRefresh,
         makeSession: (@Sendable (Host, HostBackend, [EventSubscription]) -> EventsSession)? =
             nil,
         detectBackends: @escaping @Sendable (Host) async throws -> HostBackendPresence = { _ in
@@ -599,6 +758,7 @@ final class ConsoleStore {
         self.verificationTimeout = verificationTimeout
         self.tabCloseUndoWindow = tabCloseUndoWindow
         self.rowDepartureWindow = rowDepartureWindow
+        self.rebuildPacing = rebuildPacing
         // The production factory remembers what each Host's connections
         // prove in the same cache as its inventory (#105).
         self.makeSession =
@@ -721,6 +881,7 @@ final class ConsoleStore {
         for projection in projections.values {
             projection.setSummaryRefreshGate(gate)
         }
+        settlePendingRebuild()
     }
 
     /// Shell Activity is swept only while a window is on screen — the
@@ -732,6 +893,7 @@ final class ConsoleStore {
         for projection in projections.values {
             projection.setForeground(isForeground)
         }
+        settlePendingRebuild()
     }
 
     /// Pins or unpins the Agent and re-sorts the published list in the same
@@ -748,6 +910,7 @@ final class ConsoleStore {
     /// it could not be (it is no longer Idle, or is already marked).
     @discardableResult
     func markUnread(_ agent: ConsoleAgent) -> Bool {
+        settlePendingRebuild()
         let live = agents.first { $0.id == agent.id } ?? agent
         guard unread.markUnread(live) else { return false }
         rebuildAgentOrder()
@@ -758,7 +921,7 @@ final class ConsoleStore {
     /// Sends nothing to the Host.
     func markRead(_ id: ConsoleAgent.ID) {
         guard unread.markRead(id) else { return }
-        rebuildAgentOrder()
+        reorderAgents()
     }
 
     /// The Console index's rows: `agents` in Console order with unread marks
@@ -1074,6 +1237,8 @@ final class ConsoleStore {
             for projection in projections.values {
                 await projection.suspend(locally: locally)
             }
+            // No frame may come before the app is suspended.
+            settlePendingRebuild()
         }
     }
 
@@ -1578,6 +1743,11 @@ final class ConsoleStore {
 
     private func liveImageStager(for hostID: Host.ID) -> ImageStager? {
         primaryProjection(on: hostID)?.imageStager()
+    }
+
+    /// Reopening a terminal keeps the figures and reads only its session's tail.
+    func sessionUsageStore(hostID: Host.ID, path: String) -> AgentSessionUsageStore {
+        sessionUsageStores.store(hostID: hostID, path: path)
     }
 
     /// Ranged Host-file reads for the terminal usage strip (#325). Late-bound
@@ -3390,7 +3560,7 @@ final class ConsoleStore {
         _ marker: ChatModeMarker, hostID: Host.ID, backend: HostBackend? = nil
     ) async {
         chatMode.record(marker, hostID: hostID)
-        rebuildAgentOrder()
+        reorderAgents()
         await writeChatModeMarker(marker, hostID: hostID, backend: backend)
     }
 
@@ -3415,6 +3585,7 @@ final class ConsoleStore {
     /// ambiguous, is never linked by folder, so never pinned. Nothing closes
     /// the pane.
     private func pinFolderLinkedTerminal(of session: ConsoleAgent) {
+        settlePendingRebuild()
         guard let server = session.backend.serverChat, server.archivesSessions,
             serverFolderLinkedSessions.contains(session.id),
             let link = serverSessionTerminals[session.id],
@@ -3429,7 +3600,7 @@ final class ConsoleStore {
             chatMode: false, launchedAt: Date())
         // Locally at once, before the archive takes the session's row.
         chatMode.record(marker, hostID: session.hostID)
-        rebuildAgentOrder()
+        reorderAgents()
         Task { [weak self] in
             await self?.writeChatModeMarker(marker, hostID: session.hostID, backend: link.backend)
         }
@@ -3933,7 +4104,10 @@ final class ConsoleStore {
     /// reports its session the marker either matches it by session or
     /// simply never applies. Deleting the Host's copy is best effort: the
     /// marker refresh deletes it again while the Host still lists it.
-    private func agentsDidClose(_ captures: [ClosedAgentCapture], on scope: ConsoleScope) {
+    private func agentsDidClose(
+        _ captures: [ClosedAgentCapture], on scope: ConsoleScope,
+        replacing previousRows: [String: ConsoleAgent]
+    ) {
         let hostID = scope.hostID
         let running = projections[scope]?.agentsByPane ?? [:]
         let markedRows = captures.map(\.row).filter { row in
@@ -3943,8 +4117,12 @@ final class ConsoleStore {
         }
         // Capture callbacks precede the merge publishing the new inventory:
         // the old thread row still knows the pane whose identity it owned.
+        // With a rebuild pending, the links the last one took may predate
+        // the rows this change replaced: take them again from those rows.
+        let linked = rebuildPace.isPending
+            ? linkedPanes(before: previousRows, on: scope) : serverLinkedPanes
         closedSessions.record(
-            captures.filter { !serverLinkedPanes.contains($0.row.id) }
+            captures.filter { !linked.contains($0.row.id) }
                 .map { $0.withLaunchSession(from: chatMode.marker(for: $0.row.id)) })
         // A plain Agent's saved conversation goes with it; a chat's goes with
         // its marker, below.
@@ -4091,6 +4269,7 @@ final class ConsoleStore {
         for projection in projections(on: hostID) {
             await projection.refreshTerminalInventory()
         }
+        settlePendingRebuild()
     }
 
     func createShellTerminal(
@@ -4192,6 +4371,7 @@ final class ConsoleStore {
                 case .chooseTerminal(let token, let session):
                     let id = ConsoleAgent.ID(hostID: hostID, paneID: session.paneID)
                     serverLaunchNotices[id] = nil
+                    settlePendingRebuild()
                     // An archived session's TUI may still run, hidden:
                     // Resume shows the session in that pane again.
                     let choice: ServerChatLaunchMachine.Choice
@@ -4349,6 +4529,7 @@ final class ConsoleStore {
     /// takes a worktree group with it.
     func closePane(of row: ConsoleAgent) async throws {
         let (projection, verified) = try await verifiedRow(for: row)
+        defer { settlePendingRebuild() }
         try await projection.closePane(
             row.agent.paneID,
             closesWorktreeGroup: false,
@@ -4360,6 +4541,7 @@ final class ConsoleStore {
     func closePane(_ paneID: String, on hostID: Host.ID) async throws {
         let (projection, verified) = try await verifiedRow(paneID: paneID, on: hostID)
         pinFolderLinkedTerminal(of: verified)
+        defer { settlePendingRebuild() }
         try await projection.closePane(
             paneID,
             closesWorktreeGroup: true,
@@ -4596,7 +4778,8 @@ final class ConsoleStore {
     func removeWorktree(
         _ request: WorktreeRemovalRequest, on hostID: Host.ID
     ) async throws -> WorktreeRemovalReceipt {
-        try await verifiedProjection(
+        defer { settlePendingRebuild() }
+        return try await verifiedProjection(
             for: hostID, backend: workspaceOwner(request.identity.workspaceID, on: hostID)
         ).removeWorktree(request)
     }
@@ -4611,6 +4794,7 @@ final class ConsoleStore {
     func renameAgent(
         _ paneID: String, name: String?, on hostID: Host.ID
     ) async throws {
+        defer { settlePendingRebuild() }
         try await verifiedRow(paneID: paneID, on: hostID).projection
             .renameAgent(paneID, name: name)
     }
@@ -4618,6 +4802,7 @@ final class ConsoleStore {
     func renameWorkspace(
         _ workspaceID: String, label: String, on hostID: Host.ID
     ) async throws {
+        defer { settlePendingRebuild() }
         try await verifiedProjection(
             for: hostID, backend: workspaceOwner(workspaceID, on: hostID)
         ).renameWorkspace(workspaceID, label: label)
@@ -4641,6 +4826,7 @@ final class ConsoleStore {
     /// from the verified row rather than the last-known one.
     func renameTab(of agent: ConsoleAgent, label: String) async throws {
         let (projection, verified) = try await verifiedRow(for: agent)
+        defer { settlePendingRebuild() }
         try await projection.renameTab(verified.agent.tabID, label: label)
     }
 
@@ -4684,7 +4870,7 @@ final class ConsoleStore {
             // Its snapshot times become Closed Sessions' last-seen times.
             now: closedSessions.now
         ) { [weak self] in
-            self?.rebuild()
+            self?.projectionDidChange(on: scope)
         }
         projection.setSummaryRefreshGate(summaryRefreshGate)
         projection.setForeground(isShellActivityForeground)
@@ -4699,8 +4885,8 @@ final class ConsoleStore {
         }
         projections[scope] = projection
         projection.moshAttach = makeMoshAttach(for: projection)
-        projection.onAgentsClosed = { [weak self] captures in
-            self?.agentsDidClose(captures, on: scope)
+        projection.onAgentsClosed = { [weak self] captures, previousRows in
+            self?.agentsDidClose(captures, on: scope, replacing: previousRows)
         }
         // On a Host running herdr too, tmux connects once herdr's
         // connection settles (#105).
@@ -4709,7 +4895,13 @@ final class ConsoleStore {
         projection.start(isActive: isActive && !defers)
     }
 
+    /// Publishes what the projections hold: the rows, the Hosts' and
+    /// scopes' states, and everything that settles against them. Most
+    /// projection changes ask for it at the next screen refresh
+    /// (`projectionDidChange`); the store's own steps run it at once.
     func rebuild() {
+        sendRebuildPace(.rebuilding)
+        rebuiltShapes = projections.mapValues { ProjectionShape($0) }
         let current = Array(projections.values)
         let hostIDs = projectedHostIDs
         var leads: [Host.ID: HostConsoleProjection] = [:]
@@ -4805,6 +4997,55 @@ final class ConsoleStore {
         detectAfterMissingBackend(current)
         transcriptPrefetcher?.update()
         runDeferredConnectWork()
+    }
+
+    /// A projection's change waits for the next screen refresh: the burst a
+    /// busy Host sends (statuses, titles, summaries, recency of listed rows)
+    /// then costs one rebuild. A change of its shape (`ProjectionShape`), or
+    /// activity on an Agent marked unread, rebuilds at once, as every change
+    /// did before: the mark settles against each status it sees, and an
+    /// Idle → Working → Idle within one refresh would otherwise keep it.
+    private func projectionDidChange(on scope: ConsoleScope) {
+        guard let projection = projections[scope] else {
+            sendRebuildPace(.changed)
+            return
+        }
+        let marksActivity = Self.isVerified(projection)
+            && unread.seesActivity(
+                hostID: scope.hostID, backend: scope.backend, agents: projection.agentsByPane)
+        if marksActivity || rebuiltShapes[scope] != ProjectionShape(projection) {
+            rebuild()
+        } else {
+            sendRebuildPace(.changed)
+        }
+    }
+
+    private func sendRebuildPace(_ event: ConsoleRebuildMachine.Event) {
+        for effect in rebuildPace.handle(event) {
+            switch effect {
+            case .awaitRefresh(let token):
+                rebuildPacing.schedule { [weak self] in self?.sendRebuildPace(.refreshed(token)) }
+            case .rebuild:
+                rebuild()
+            }
+        }
+    }
+
+    /// Runs the rebuild a projection's change asked for now instead of at
+    /// the next screen refresh, for code that acts on the published state
+    /// (the rows, their links, the Hosts' states) and must see every change
+    /// the projections already hold. Never from one of `rebuild()`'s own
+    /// steps, nor from a view's body.
+    func settlePendingRebuild() {
+        if rebuildPace.isPending { rebuild() }
+    }
+
+    /// The Console order taken outside a rebuild. While one is pending it
+    /// runs the whole rebuild instead: the order alone would list rows the
+    /// rest of the published state has not seen (a departing row's hold,
+    /// say, is taken against the list before them).
+    private func reorderAgents() {
+        if rebuildPace.isPending { rebuild() } else { rebuildAgentOrder() }
     }
 
     /// Starts a new verification for each Host whose marker projection's
@@ -5083,7 +5324,7 @@ final class ConsoleStore {
                 sendChatModeMarkerRead(.landed(verification: verification), on: hostID)
                     == [.confirmed]
             else { return }
-            rebuildAgentOrder()
+            reorderAgents()
             transcriptPrefetcher?.update()
             followChatModeMarkers(projections(on: hostID))
         }
@@ -5390,6 +5631,7 @@ final class ConsoleStore {
         await sidebarSnapshots.refresh(transports: self) { [weak self] in
             self?.sidebarLayoutDidChange()
         }
+        settlePendingRebuild()
     }
 
     /// Settings' Sync from plugin: one Host's layout file, on its current
@@ -5404,17 +5646,35 @@ final class ConsoleStore {
     /// unread-marked Idle Agent sorts as Done.
     private func rebuildAgentOrder() {
         let rows = projections.values.flatMap { $0.agentsByPane.values }
-        var archived: [ConsoleScope: Set<String>] = [:]
-        for projection in projections.values where !projection.archivedSessions.isEmpty {
-            archived[ConsoleScope(hostID: projection.host.id, backend: projection.backend)] =
-                Set(projection.archivedSessions.map(\.sessionID))
-        }
-        let links = ServerSessionLinks.resolve(rows, archived: archived, marker: chatMode.marker)
+        let links = ServerSessionLinks.resolve(
+            rows, archived: archivedSessionIDs(), marker: chatMode.marker)
         serverLinkedPanes = Set(rows.map(\.id)).subtracting(links.rows.map(\.id))
         serverSessionTerminals = links.terminals
         serverFolderLinkedSessions = links.linkedByFolder
         retireYieldedPins(links.yieldedPins)
         agents = sortedAgents(links.rows, sortAs: unread.displayed)
+    }
+
+    private func archivedSessionIDs() -> [ConsoleScope: Set<String>] {
+        var archived: [ConsoleScope: Set<String>] = [:]
+        for projection in projections.values where !projection.archivedSessions.isEmpty {
+            archived[ConsoleScope(hostID: projection.host.id, backend: projection.backend)] =
+                Set(projection.archivedSessions.map(\.sessionID))
+        }
+        return archived
+    }
+
+    /// `serverLinkedPanes` as a rebuild right before `scope`'s change would
+    /// have taken it: every other projection's rows as they are, and
+    /// `scope`'s as they were (`previousRows`).
+    private func linkedPanes(
+        before previousRows: [String: ConsoleAgent], on scope: ConsoleScope
+    ) -> Set<ConsoleAgent.ID> {
+        let rows = projections.filter { $0.key != scope }.values.flatMap { $0.agentsByPane.values }
+            + previousRows.values
+        let links = ServerSessionLinks.resolve(
+            rows, archived: archivedSessionIDs(), marker: chatMode.marker)
+        return Set(rows.map(\.id)).subtracting(links.rows.map(\.id))
     }
 
     /// Archive pins that gave way to a newer desk session (B-39): the pane is

@@ -23,7 +23,8 @@ struct ConsoleStoreTests {
         transports: [Host.ID: ScriptedTransport],
         reconnectPolicy: ReconnectPolicy = Self.fastPolicy,
         pins: PinnedAgentsStore? = nil,
-        summaryRefreshTiming: AgentSummaryRefreshTiming = AgentSummaryRefreshTiming()
+        summaryRefreshTiming: AgentSummaryRefreshTiming = AgentSummaryRefreshTiming(),
+        rebuildPacing: ConsoleRebuildPacing = .screenRefresh
     ) -> ConsoleStore {
         let resolvedPins =
             pins
@@ -35,7 +36,7 @@ struct ConsoleStoreTests {
                 ?? .standard)
         return ConsoleStore(
             snapshotRetryDelay: .milliseconds(10), summaryRefreshTiming: summaryRefreshTiming,
-            pins: resolvedPins, unread: unread
+            pins: resolvedPins, unread: unread, rebuildPacing: rebuildPacing
         ) { host, _, subscriptions in
             EventsSession(
                 subscriptions: subscriptions,
@@ -659,6 +660,110 @@ struct ConsoleStoreTests {
         store.setHosts([])
     }
 
+    /// A store whose paced rebuilds wait for `refreshes`, connected,
+    /// verified and quiet. Its first Chat Marker read is held (open
+    /// `markerRead` when done), so its landing cannot rebuild mid-test.
+    private func makePacedStore(
+        _ host: Host, _ transport: ScriptedTransport, _ refreshes: ManualRebuildRefreshes
+    ) async throws -> (store: ConsoleStore, markerRead: ScriptedTransportCallGate) {
+        let markerRead = ScriptedTransportCallGate()
+        await transport.gateNextChatModeMarkerRead(using: markerRead)
+        let store = makeStore(transports: [host.id: transport], rebuildPacing: refreshes.pacing)
+        store.setAgentSummaryForeground(false)
+        store.setHosts([host])
+        await store.resume()
+        try await waitForInitialConsoleSync(
+            store, transport: transport, hostID: host.id, backend: .herdr)
+        // Detection's result rebuilds at once; let it land first.
+        try await waitUntil("backend detection should finish") {
+            store.backendPresences[host.id] != nil
+        }
+        store.settlePendingRebuild()
+        refreshes.refresh()
+        return (store, markerRead)
+    }
+
+    @Test func aBurstOfStatusChangesReachesTheListInOneRebuild() async throws {
+        let host = Host.fixture()
+        let panes = (0..<20).map { "w1:p\($0)" }
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: panes.map { .fixture(paneID: $0, status: .idle) }))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
+        #expect(store.agents.count == 20)
+
+        await transport.setSnapshot(
+            .fixture(agents: panes.map { .fixture(paneID: $0, status: .working) }))
+        for pane in panes {
+            #expect(await transport.emit(.agentStatusChanged(paneID: pane, status: .working)) == true)
+        }
+        let projection = try #require(store.projections[ConsoleScope(hostID: host.id, backend: .herdr)])
+        try await waitUntil("the projection should hold the whole burst") {
+            projection.agentsByPane.count == 20
+                && projection.agentsByPane.values.allSatisfy { $0.agent.status == .working }
+        }
+        // Every change since the last rebuild waits for one refresh.
+        #expect(refreshes.waiting == 1)
+        #expect(store.agents.allSatisfy { $0.agent.status == .idle })
+
+        refreshes.refresh()
+        #expect(store.agents.count == 20)
+        #expect(store.agents.allSatisfy { $0.agent.status == .working })
+        await markerRead.open()
+    }
+
+    /// A reconnect rebuilds at once: Chat Marker verification, mosh
+    /// generations and verification waiters follow each connection step,
+    /// which a refresh could otherwise fold away.
+    @Test func aReconnectReachesTheStoreWithoutARefresh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1", status: .idle)]))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
+        #expect(!store.hostsAwaitingSnapshot.contains(host.id))
+
+        let snapshotGate = ScriptedTransportCallGate()
+        await transport.gateNextSnapshot(using: snapshotGate)
+        await transport.failEventStream(.channelFailed(detail: "dropped"))
+        await snapshotGate.waitForEntry()
+        #expect(store.hostStatuses[host.id] == .connected)
+        #expect(store.hostsAwaitingSnapshot.contains(host.id))
+
+        await snapshotGate.open()
+        try await waitUntil("the live snapshot should verify the rows again") {
+            !store.hostsAwaitingSnapshot.contains(host.id)
+        }
+        await markerRead.open()
+    }
+
+    /// Activity on an Agent marked unread rebuilds at once: an Idle →
+    /// Working → Idle within one refresh still clears the mark, for a
+    /// backend whose snapshots carry no `stateChangeSeq` too.
+    @Test func activityOnAnUnreadAgentClearsItsMarkWithoutARefresh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(
+            snapshot: .fixture(agents: [.fixture(paneID: "w1:p1", status: .idle)]))
+        let refreshes = ManualRebuildRefreshes()
+        let (store, markerRead) = try await makePacedStore(host, transport, refreshes)
+        defer { store.setHosts([]) }
+        let id = ConsoleAgent.ID(hostID: host.id, paneID: "w1:p1")
+        #expect(store.markUnread(try #require(store.agents.first)))
+
+        // Only the deltas land: the resync they ask for is held.
+        let snapshotGate = ScriptedTransportCallGate()
+        await transport.gateNextSnapshot(using: snapshotGate)
+        #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .working)) == true)
+        #expect(await transport.emit(.agentStatusChanged(paneID: "w1:p1", status: .idle)) == true)
+        try await waitUntil("the Working delta should clear the mark") {
+            !store.unread.isMarkedUnread(id)
+        }
+        await snapshotGate.open()
+        await markerRead.open()
+    }
+
     @Test func statusChangeDuringSnapshotSurvivesTheStaleResponse() async throws {
         let host = Host.fixture()
         let transport = ScriptedTransport(
@@ -705,6 +810,7 @@ struct ConsoleStoreTests {
         try await waitUntil("the stale snapshot response should finish applying") {
             await transport.agentSummaryReads > readsBeforeRace
         }
+        store.settlePendingRebuild()
         #expect(store.agents.first?.agent.status == .blocked)
 
         store.setHosts([])
@@ -730,11 +836,14 @@ struct ConsoleStoreTests {
                 == true)
         await transport.setSnapshot(
             .fixture(agents: [.fixture(paneID: "w1:p1", status: .blocked)]))
+        // The reconnect can finish within one screen refresh, so the list
+        // need not show it: the new subscription proves it happened.
+        let subscribes = await transport.capturedSubscriptions.count
         await transport.failEventStream(.channelFailed(detail: "test ordering barrier"))
-        try await waitUntil("the Host should disconnect before the stale snapshot returns") {
-            guard case .reconnecting = store.hostStatuses[host.id] else { return false }
-            return true
+        try await waitUntil("the Host should reconnect before the stale snapshot returns") {
+            await transport.capturedSubscriptions.count > subscribes
         }
+        store.settlePendingRebuild()
         #expect(store.agents.isEmpty)
 
         await snapshotGate.open()
@@ -1525,6 +1634,7 @@ struct ConsoleStoreTests {
         await store.resume()
         // The snapshot has landed; the read that finds no plugin has not.
         await readGate.waitForEntry()
+        store.settlePendingRebuild()
         #expect(store.agents.map(\.agent.paneID) == ["w1:p1"])
         #expect(store.agents.first?.summaryLine(at: Date()) == nil)
 
@@ -2775,6 +2885,7 @@ struct ConsoleStoreTests {
         // Give an incorrectly scheduled success refresh time to reach the transport.
         try await Task.sleep(for: .milliseconds(25))
         #expect(await transport.snapshotFetchCount == before + 1)
+        store.settlePendingRebuild()
         #expect(store.agents.map(\.agent.status) == [.done])
     }
 
@@ -3465,6 +3576,7 @@ struct ConsoleStoreTests {
         try await waitUntil("the post-removal convergence snapshot should start") {
             await convergenceSnapshotGate.entryCount == 1
         }
+        store.settlePendingRebuild()
         #expect(store.agents.first?.repositoryCheckout == agent.repositoryCheckout)
         #expect(store.removedWorktreesByAgent[agent.id] == receipt)
         #expect(
@@ -4147,5 +4259,59 @@ private final class HostCalls: Sendable {
 
     func record(_ id: Host.ID) {
         calls.withLock { $0.append(id) }
+    }
+}
+
+/// Calls the store's paced rebuilds back by hand: until `refresh()`, every
+/// projection change waits.
+@MainActor
+final class ManualRebuildRefreshes {
+    private var callbacks: [@MainActor @Sendable () -> Void] = []
+
+    var waiting: Int { callbacks.count }
+
+    var pacing: ConsoleRebuildPacing {
+        ConsoleRebuildPacing { [unowned self] refreshed in self.callbacks.append(refreshed) }
+    }
+
+    func refresh() {
+        let due = callbacks
+        callbacks.removeAll()
+        for refreshed in due { refreshed() }
+    }
+}
+
+/// `ConsoleRebuildMachine`: projection changes wait for one refresh.
+@Suite("Console rebuild pacing")
+struct ConsoleRebuildMachineTests {
+    @Test func changesAskForOneRefreshThatRebuildsOnce() {
+        var machine = ConsoleRebuildMachine()
+        #expect(machine.handle(.changed) == [.awaitRefresh(1)])
+        #expect(machine.handle(.changed) == [])
+        #expect(machine.isPending)
+        #expect(machine.handle(.refreshed(1)) == [.rebuild])
+        #expect(!machine.isPending)
+        // The fallback after the frame, or the frame after the fallback.
+        #expect(machine.handle(.refreshed(1)) == [])
+    }
+
+    @Test func aRebuildTheStoreRunsSettlesThePendingOne() {
+        var machine = ConsoleRebuildMachine()
+        _ = machine.handle(.changed)
+        #expect(machine.handle(.rebuilding) == [])
+        #expect(!machine.isPending)
+        #expect(machine.handle(.refreshed(1)) == [])
+        #expect(machine.handle(.changed) == [.awaitRefresh(2)])
+        #expect(machine.handle(.refreshed(1)) == [])
+        #expect(machine.handle(.refreshed(2)) == [.rebuild])
+    }
+
+    @Test func aChangeDuringTheRebuildWaitsForTheNextRefresh() {
+        var machine = ConsoleRebuildMachine()
+        _ = machine.handle(.changed)
+        #expect(machine.handle(.refreshed(1)) == [.rebuild])
+        #expect(machine.handle(.rebuilding) == [])
+        #expect(machine.handle(.changed) == [.awaitRefresh(2)])
+        #expect(machine.isPending)
     }
 }

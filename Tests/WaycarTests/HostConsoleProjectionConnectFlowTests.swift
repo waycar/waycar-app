@@ -112,7 +112,7 @@ struct HostConsoleProjectionConnectFlowTests {
         let projection = makeProjection(transport: transport)
         defer { projection.end() }
         let captures = Mutex<[String]>([])
-        projection.onAgentsClosed = { closed in
+        projection.onAgentsClosed = { closed, _ in
             captures.withLock { $0 += closed.map(\.row.agent.paneID) }
         }
         projection.start(isActive: true)

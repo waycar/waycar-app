@@ -739,10 +739,18 @@ struct OpenCodeFlowsTests {
         await opencode.setArchivedServerSessions([ArchivedServerSession(
             sessionID: "ses_a", title: "Task", directory: "/work/app",
             workspaceID: "opencode:cwd:/work/app", archivedAt: Date())])
+        let beforeArchive = consoleSyncMark(store, hostID: host.id, backend: .opencode)
         #expect(await opencode.emit(HerdrEvent(kind: GlobalEventKind.paneExited.kind, data: .object([:]))))
         try await waitUntil { !store.closedSessions.listedSessions.isEmpty }
         #expect(!store.agents.contains { $0.id == paneID })
         #expect(store.listedAgent(paneID) != nil)
+        // That snapshot dropped the only session, so the channel is replaced
+        // and resyncs again. A resync reads the snapshot and the archived
+        // sessions in two calls: still in flight while the unarchive below
+        // is scripted, it could see neither, unlink the pane and let Resume
+        // open a second one (PR #58's CI).
+        try await waitForConsoleResync(
+            store, transport: opencode, hostID: host.id, backend: .opencode, after: beforeArchive)
         if !paneSurvives {
             await terminal.setSnapshot(.fixture())
             #expect(await terminal.emit(HerdrEvent(kind: GlobalEventKind.paneExited.kind, data: .object([:]))))

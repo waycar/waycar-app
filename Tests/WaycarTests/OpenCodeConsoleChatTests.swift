@@ -137,13 +137,15 @@ struct OpenCodeConsoleChatTests {
             return Self.accessibilityLabels(in: hosted.root).contains { $0.contains("Fix flaky tests") }
         }
         hosted.openChat()
-        try await waitUntil("the Chat should show the approval") {
+        // The Chat reads its history and its pending approval in two
+        // independent requests (`ChatTranscriptStore.start`), so either can
+        // land first: wait for both.
+        try await waitUntil("the Chat should show the approval and the history") {
             hosted.root.layoutIfNeeded()
             let labels = Self.accessibilityLabels(in: hosted.root)
             return labels.contains { $0.contains("Needs your OK") } && labels.contains { $0.contains("swift test") }
+                && labels.contains { $0.contains("Run the tests and fix what fails.") }
         }
-        let labels = Self.accessibilityLabels(in: hosted.root)
-        #expect(labels.contains { $0.contains("Run the tests and fix what fails.") }, "\(labels)")
     }
 
     /// A Console over one demo Host whose only projection is OpenCode's real

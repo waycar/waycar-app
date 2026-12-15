@@ -363,6 +363,8 @@ struct ConsoleDualBackendTests {
         await resync(fixture.tmux, to: .fixture())
 
         try await waitUntil { fixture.closed.sessions.count == 1 }
+        // Recorded as the snapshot lands; the rows follow at the refresh.
+        fixture.store.settlePendingRebuild()
         let recorded = try #require(fixture.closed.sessions.first)
         #expect(recorded.backend == .tmux)
         #expect(recorded.workspaceID == "tmux:$1")

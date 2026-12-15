@@ -346,6 +346,8 @@ struct OfflineTranscriptReaderView: View {
     @State private var settleTask: Task<Void, Never>?
     /// The reader's top edge in global coordinates.
     @State private var readerMinY: CGFloat = 0
+    /// Which messages of the copy the stack builds (`ChatMessageWindow`).
+    @State private var window = ChatMessageWindow()
 
     private static let bottomID = "offline-reader-bottom"
 
@@ -396,9 +398,11 @@ struct OfflineTranscriptReaderView: View {
                 ScrollView {
                     // Not lazy, as in the chat view: a lazy stack sizes rows
                     // it has not built from estimates, so a long copy opened
-                    // at its bottom could land past the real content.
+                    // at its bottom could land past the real content. It
+                    // holds the newest page and grows as the reader scrolls
+                    // up, as the chat view's does.
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(saved.messages) { message in
+                        ForEach(window.shown(saved.messages)) { message in
                             ChatMessageRow(message: message, agentName: agentName, loadMedia: loadMedia)
                                 .equatable()
                         }
@@ -417,6 +421,7 @@ struct OfflineTranscriptReaderView: View {
                     .padding(.vertical, 12)
                 }
                 .defaultScrollAnchor(.bottom)
+                .revealsOlderMessages($window, in: saved.messages)
                 .scrollDismissesKeyboard(.interactively)
                 // Where the user left their own scroll, adopted when it comes
                 // to rest. A message or the Composer card growing changes the

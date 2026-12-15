@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The "solving" thought-orb: a dotted sphere whose bands twist in eased
 /// quarter turns — rapid moves scramble, then replay in reverse so every
@@ -54,6 +55,16 @@ struct SolvingOrbRenderer: Sendable {
     static let slotDuration = 0.42
     static let restDuration = 1.2
 
+    /// One solve in scaled seconds: the scramble, its unwind and the rest.
+    static let cycle = 2 * Double(moveCount) * slotDuration + restDuration
+    /// The spin and the tilt's sway complete whole periods in one cycle (one
+    /// turn, two sways), so the whole motion repeats every cycle and a loop
+    /// of prebuilt frames runs from its last frame into its first without a
+    /// seam. The library's 0.55 and 0.9 rad per scaled second fit no whole
+    /// number; these are the nearest that do (0.485 and 0.970).
+    static let yawRate = 2 * Double.pi / cycle
+    static let tiltRate = 4 * Double.pi / cycle
+
     /// The fixed scramble, derived from a deterministic hash so every orb
     /// plays the same choreography.
     static let moves: [Move] = (0..<moveCount).map { i in
@@ -83,8 +94,7 @@ struct SolvingOrbRenderer: Sendable {
     /// move has turned (0...1) and which one is mid-turn.
     static func solveCycle(at time: Double) -> (amounts: [Double], active: Int) {
         let count = moveCount
-        let cycle = 2 * Double(count) * slotDuration + restDuration
-        let tc = time.truncatingRemainder(dividingBy: cycle)
+        let tc = phase(of: time)
         var amounts = [Double](repeating: 0, count: count)
         var active = -1
         if tc < 2 * Double(count) * slotDuration {
@@ -133,18 +143,26 @@ struct SolvingOrbRenderer: Sendable {
         return (x, y, z, inActive)
     }
 
-    /// One frame of the orb at scaled time `t`, z-sorted far → near.
+    /// Where scaled time `time` falls in its cycle, in `0..<cycle`.
+    static func phase(of time: Double) -> Double {
+        let phase = time.truncatingRemainder(dividingBy: cycle)
+        return phase < 0 ? phase + cycle : phase
+    }
+
+    /// One frame of the orb at scaled time `t`, z-sorted far → near. Equal
+    /// for `t` and `t + cycle`.
     func dots(at t: Double) -> [Dot] {
         let center = size / 2
         let radius = size / 2 * 0.82
-        let yaw = t * 0.55
-        let tilt = 0.35 + 0.1 * sin(t * 0.9)
+        let phase = Self.phase(of: t)
+        let yaw = phase * Self.yawRate
+        let tilt = 0.35 + 0.1 * sin(phase * Self.tiltRate)
         let (sy, cy) = (sin(yaw), cos(yaw))
         let (st, ct) = (sin(tilt), cos(tilt))
         // Dot radii were tuned for a 300pt frame; sub-linear scaling keeps
         // small orbs legible.
         let radiusScale = pow(size / 300, 0.6)
-        let (amounts, active) = Self.solveCycle(at: t)
+        let (amounts, active) = Self.solveCycle(at: phase)
 
         var dots: [Dot] = []
         for ring in 0...preset.latRings {
@@ -178,54 +196,51 @@ struct SolvingOrbRenderer: Sendable {
     }
 }
 
-/// The animated orb view. All mounted orbs share the wall clock, so they
-/// stay in phase; reduced-motion users get a static representative frame.
+/// The animated orb view: prebuilt frames that Core Animation plays
+/// (`SolvingOrbFrames`), so no SwiftUI update runs per display frame. All
+/// orbs count from one epoch, so they stay in phase; Reduce Motion, and a
+/// Console list the iPad Agent screen covers, show a still frame.
 struct SolvingOrbView: View {
     var size: CGFloat = 16
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// On iPad the list stays mounted under the Agent screen; pausing keeps an
-    /// invisible orb from redrawing its Canvas every display frame.
+    /// On iPad the list stays mounted under the Agent screen; a covered orb
+    /// holds its still frame instead of animating unseen.
     @Environment(\.consoleListIsCovered) private var isCovered
 
     var body: some View {
-        let renderer = SolvingOrbRenderer(size: Double(size))
-        Group {
-            if reduceMotion {
-                frame(renderer, at: 0.6)
-            } else {
-                TimelineView(.animation(minimumInterval: nil, paused: isCovered)) { timeline in
-                    frame(
-                        renderer,
-                        at: timeline.date.timeIntervalSinceReferenceDate * renderer.preset.speed)
-                }
-            }
-        }
-        .frame(width: size, height: size)
+        SolvingOrbPlayer(configuration: .init(
+            key: .init(size: Double(size), scale: Double(displayScale), dark: colorScheme == .dark),
+            animates: !reduceMotion && !isCovered))
+            .frame(width: size, height: size)
+    }
+}
+
+private struct SolvingOrbPlayer: UIViewRepresentable {
+    let configuration: SolvingOrbPlayerView.Configuration
+
+    func makeUIView(context: Context) -> SolvingOrbPlayerView {
+        SolvingOrbPlayerView(cache: .shared)
     }
 
-    private func frame(_ renderer: SolvingOrbRenderer, at t: Double) -> some View {
-        let dark = colorScheme == .dark
-        return Canvas { context, _ in
-            for dot in renderer.dots(at: t) {
-                let ink = min(1, max(0, dot.white))
-                let radius = max(0.3, dot.radius)
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: dot.x - radius, y: dot.y - radius,
-                        width: radius * 2, height: radius * 2)),
-                    with: .color(Color(white: dark ? 1 - ink : ink)))
-            }
-        }
+    func updateUIView(_ view: SolvingOrbPlayerView, context: Context) {
+        view.configure(configuration)
     }
 }
 
 #Preview {
-    HStack(spacing: 32) {
-        SolvingOrbView(size: 64)
-        SolvingOrbView(size: 20)
-        SolvingOrbView(size: 16)
+    HStack(spacing: 24) {
+        ForEach([ColorScheme.light, .dark], id: \.self) { scheme in
+            HStack(spacing: 12) {
+                SolvingOrbView(size: 12)
+                SolvingOrbView(size: 10)
+            }
+            .padding()
+            .background(Color(uiColor: .systemBackground))
+            .environment(\.colorScheme, scheme)
+        }
     }
     .padding()
 }

@@ -871,6 +871,7 @@ struct MoshFastPathEdgeTests {
         await first.setConnectionAlive(false)
         await first.failEventStream(.channelFailed(detail: "dropped"))
         await redial.waitForEntry()
+        flow.console.settlePendingRebuild()
         #expect(flow.console.hostStatuses[flow.host.id] != .connected)
         flow.mosh.sessions[0].fail(MoshLinkLost(timeoutMs: MoshAttachSession.networkTimeoutMs))
         try await pollUntil("the lost link should show Connecting while the Host is unverified") {

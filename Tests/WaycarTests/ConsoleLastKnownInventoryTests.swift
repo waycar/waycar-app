@@ -155,6 +155,7 @@ struct ConsoleLastKnownInventoryTests {
         await transport.setSnapshot(.fixture(agents: [.fixture(paneID: "w1:p1", status: .blocked)]))
         await transport.failEventStream(.channelFailed(detail: "Host went offline"))
         await snapshotGate.waitForEntry()
+        store.settlePendingRebuild()
 
         // Reconnected, snapshot in flight: the last-known rows are all there,
         // exactly as they were, but no longer verified.
@@ -297,6 +298,7 @@ struct ConsoleLastKnownInventoryTests {
         store.setHosts([host])
         await store.resume()
         await snapshotGate.waitForEntry()
+        store.settlePendingRebuild()
         #expect(store.hostStatuses[host.id] == .connected)
 
         let prompt = Task {

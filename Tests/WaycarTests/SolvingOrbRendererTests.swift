@@ -67,6 +67,43 @@ struct SolvingOrbRendererTests {
         #expect(resting.amounts.allSatisfy { $0 == 0 })
     }
 
+    /// The whole motion repeats every solve cycle, spin and sway included,
+    /// so the prebuilt loop's last frame runs into its first with no seam.
+    /// (The library's spin made 1.13 turns per cycle.) Written with the
+    /// cycle's parts so it also runs against the old renderer.
+    @Test(arguments: [10.0, 12.0, 64.0])
+    func motionRepeatsEverySolveCycle(size: Double) {
+        let renderer = SolvingOrbRenderer(size: size)
+        let cycle = 2 * Double(SolvingOrbRenderer.moveCount) * SolvingOrbRenderer.slotDuration
+            + SolvingOrbRenderer.restDuration
+        // Scrambling, unwinding and resting, away from slot boundaries.
+        for t in [0.0, 0.6, 3.7, 9.1, 12.5] {
+            for lap in 1...3 {
+                #expect(
+                    Self.sameDots(renderer.dots(at: t), renderer.dots(at: t + Double(lap) * cycle)),
+                    "t = \(t), lap \(lap)")
+            }
+        }
+    }
+
+    /// Equal up to rounding, in any order: dots at one depth may sort
+    /// either way.
+    private static func sameDots(
+        _ lhs: [SolvingOrbRenderer.Dot], _ rhs: [SolvingOrbRenderer.Dot]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        var unmatched = rhs
+        for dot in lhs {
+            guard let index = unmatched.firstIndex(where: { other in
+                abs(other.x - dot.x) < 1e-9 && abs(other.y - dot.y) < 1e-9
+                    && abs(other.z - dot.z) < 1e-9 && abs(other.radius - dot.radius) < 1e-9
+                    && abs(other.white - dot.white) < 1e-9
+            }) else { return false }
+            unmatched.remove(at: index)
+        }
+        return true
+    }
+
     /// The rest pose recurs every cycle at the same phase, so the orb
     /// returns to solved rather than accumulating twist over time.
     @Test func solvedPoseRecursEveryCycle() {
