@@ -376,6 +376,10 @@ When a coordinator splits one change across workers:
   behaviour flag down as a parameter instead.
 - Check for cancellation after every `await` that comes before a side
   effect. Separate `Task`s keep no order: serialize ordered work on one.
+- A `Task {}` in an actor method runs on that actor only when its closure
+  uses `self`; otherwise it runs on the global pool. When its order against
+  the actor matters (a cancellation handler, a flag set right after), call an
+  actor method from the task.
 - A stream made inside `Task {}` subscribes only when the task first runs,
   and a stream that reports changes only (an activity's state) loses what
   came before: make it before the `Task` and iterate it inside. A test's
