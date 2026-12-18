@@ -72,7 +72,7 @@ struct MoshExplanation: Equatable {
         case .unsupported:
             self.init(
                 "Waycar doesn't use mosh with this Host's runtime yet.",
-                fix: "Agent sessions use SSH.", tone: .note)
+                fix: "Agent sessions use SSH, so there's nothing to test.", tone: .note)
         }
     }
 

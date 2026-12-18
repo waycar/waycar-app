@@ -143,10 +143,16 @@ struct MoshProbeOutcome: Equatable {
     /// property, so the capsule state lives here rather than on any one
     /// terminal tab — every session on the Host shares it.
 
-    /// What the Host's mosh capsule renders. A forced re-probe in flight
-    /// shows testing; otherwise the last proven outcome, with why it is
-    /// SSH, or untested before any probe has landed for the Host.
+    /// What the Host's mosh capsule renders. A Host whose Backends have no
+    /// mosh path (herdr-core, the server chats) says so, since nothing can
+    /// test it; a forced re-probe in flight shows testing; otherwise the
+    /// last proven outcome, with why it is SSH, or untested before any
+    /// probe has landed for the Host.
     func moshCapsuleState(for hostID: Host.ID) -> MoshHostCapsuleState {
+        let backends = presentBackends(on: hostID)
+        if !backends.isEmpty, !backends.contains(where: { Self.moshBackends.contains($0) }) {
+            return .unavailable(.unsupported)
+        }
         if moshReprobingHosts.contains(hostID) { return .testing }
         guard let outcome = moshStates[hostID] else { return .untested }
         if outcome.userChoseSSH { return .userChoseSSH }

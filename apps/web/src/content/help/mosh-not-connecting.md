@@ -56,6 +56,7 @@ mosh-server is installed but quit before it was ready. Run `mosh-server new` on 
 - **Mosh hasn't been tested on this network yet.** Waycar tests mosh soon after it connects. Tap **Test Mosh Support** to test it now.
 - **You chose SSH for this Host.** You tapped **Use SSH Instead** after a mosh session ended. Tap **Test Mosh Support** to try mosh again.
 - **Mosh didn't work on this connection.** A mosh session failed, or the test couldn't finish. Tap **Test Mosh Support** to try again.
+- **Waycar doesn't use mosh with this Host's runtime yet.** A Host with only herdr-core, Codex or OpenCode doesn't use mosh yet, so there's nothing to test.
 - **Couldn't run the mosh test.** Waycar couldn't reach the Host to test it. The reason shows below the message.
 
 ## Test while you edit a Host

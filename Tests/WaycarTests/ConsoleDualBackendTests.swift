@@ -1414,6 +1414,20 @@ extension ConsoleDualBackendTests {
 
     // MARK: Install herdr-core and the core_enabled default (WAY-483)
 
+    /// A core-only Host has no mosh path: its capsule says so, rather than
+    /// "not tested" next to a test that cannot run there.
+    @Test func aCoreOnlyHostSaysMoshIsUnsupported() async throws {
+        let fixture = makeFixture(
+            presence: HostBackendPresence(herdr: false, tmuxVersion: nil, core: Self.coreFound))
+        defer { fixture.store.setHosts([]) }
+        await start(fixture)
+        try await waitUntil { fixture.store.scopeStatuses[fixture.coreScope] == .connected }
+        #expect(fixture.store.presentBackends(on: fixture.host.id) == [.core])
+        #expect(fixture.store.moshCapsuleState(for: fixture.host.id) == .unavailable(.unsupported))
+        #expect(MoshExplanation(state: fixture.store.moshCapsuleState(for: fixture.host.id))
+            == MoshExplanation(.unsupported))
+    }
+
     /// An install that found core connects the Host at once, with no
     /// failure shown: core's projection starts on the recorded presence.
     @Test func anInstalledCoreConnectsTheHostAtOnce() async throws {

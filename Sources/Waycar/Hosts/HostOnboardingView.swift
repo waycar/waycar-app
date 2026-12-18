@@ -776,7 +776,10 @@ struct HostOnboardingView: View {
             Button(action: testMosh) {
                 Label("Test Mosh Support", systemImage: "bolt.horizontal")
             }
-            .disabled(isLiveConnected ? liveMoshState == .testing : store.moshSupport == .testing)
+            .disabled(
+                isLiveConnected
+                    ? liveMoshState == .testing || liveMoshState == .unavailable(.unsupported)
+                    : store.moshSupport == .testing)
         } header: {
             Text("Mosh")
         } footer: {
