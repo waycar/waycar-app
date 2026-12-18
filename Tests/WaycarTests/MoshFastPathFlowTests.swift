@@ -651,10 +651,11 @@ struct MoshAvailabilityPerNetworkTests {
         await flow.tearDown()
     }
 
-    /// Why mosh did not work is remembered with the outcome: after a
-    /// relaunch the Host still says why it is on SSH, with no probe; a
-    /// probe that finds out says why too, and remembers it.
-    @Test func theReasonForSSHIsRememberedForTheNetwork() async throws {
+    /// Why mosh did not work is remembered with the outcome, so after a
+    /// relaunch the Host says why it is on SSH at once. A remembered no that
+    /// the Host can fix is checked again on the next connection: once mosh
+    /// works there, the Host moves to mosh without a tap.
+    @Test func aRememberedNoIsCheckedAgainOnTheNextConnection() async throws {
         let availability = MoshAvailabilityStore()
         let host = Host.fixture()
         let probed = ScriptedTransport(snapshot: oneAgent)
@@ -668,15 +669,48 @@ struct MoshAvailabilityPerNetworkTests {
         #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
         await first.console.suspend()
 
-        let next = ScriptedTransport(snapshot: oneAgent)
-        let relaunched = MoshFlowFixture(host: host, transports: [next], availability: availability)
+        // The user fixes the Host; the next launch checks again.
+        let fixed = ScriptedTransport(snapshot: oneAgent)
+        await fixed.setMoshProbeResult(.available)
+        let recheck = ScriptedTransportCallGate()
+        await fixed.gateNextMoshProbe(on: recheck)
+        let relaunched = MoshFlowFixture(host: host, transports: [fixed], availability: availability)
         relaunched.path.read(ScriptedNetworkPathSource.home)
         try await relaunched.start()
-        try await pollUntil("the remembered reason should answer") {
-            relaunched.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale)
+        await recheck.waitForEntry()
+        #expect(relaunched.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale))
+        #expect(!relaunched.console.moshAvailability(for: host.id, generation: 0))
+        await recheck.open()
+        try await pollUntil("the check should find mosh") {
+            relaunched.console.moshCapsuleState(for: host.id) == .available
         }
-        #expect(await next.moshProbeCount == 0)
+        #expect(availability.outcome(for: host, network: homeNetwork) == .available)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await fixed.moshProbeCount == 1, "one check per connection")
         await relaunched.tearDown()
+    }
+
+    /// A Host page or Host form test is remembered like the Console's own
+    /// probe, but only for the network it began on.
+    @Test func aHostTestIsRememberedForTheNetworkItRanOn() async throws {
+        let availability = MoshAvailabilityStore()
+        let host = Host.fixture()
+        // The Host stays offline, so no probe of the Console's own answers.
+        let connect = ScriptedTransportCallGate()
+        let flow = MoshFlowFixture(
+            host: host, transports: [ScriptedTransport(snapshot: oneAgent)], gating: [1: connect],
+            availability: availability)
+        flow.path.read(ScriptedNetworkPathSource.home)
+        flow.console.setHosts([host])
+        await flow.console.resume()
+        await flow.console.adoptMoshTest(
+            .unavailable(.noUTF8Locale), for: host, startedOn: flow.console.moshTestNetwork)
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await flow.console.adoptMoshTest(.available, for: host, startedOn: cafeNetwork)
+        #expect(availability.outcome(for: host, network: cafeNetwork) == nil, "begun on another network")
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await flow.tearDown()
+        await connect.open()
     }
 
     /// With nothing remembered, the probe waits for the connection's first

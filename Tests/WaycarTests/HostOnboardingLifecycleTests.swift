@@ -13,7 +13,7 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, connectGate: gate)
         let store = makeStore(connector: connector)
-        let test = Task { await store.runMoshSupportCheck() }
+        let test = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached connect gate") { await gate.entryCount > 0 }
         #expect(store.moshSupport == .testing)
         await store.runMoshSupportCheck()
@@ -32,11 +32,11 @@ struct HostOnboardingLifecycleTests {
         let transport = ScriptedTransport()
         await transport.setMoshProbeResult(.unavailable(.notInstalled))
         let store = makeStore(connector: HostProbeConnector(transport: transport))
-        await store.runMoshSupportCheck()
+        #expect(await store.runMoshSupportCheck() == .unavailable(.notInstalled), "the Console adopts it")
         #expect(store.moshSupport == .unavailable(.notInstalled, detail: nil))
 
         await transport.setMoshProbeFailure(TransportError.timedOut)
-        await store.runMoshSupportCheck()
+        #expect(await store.runMoshSupportCheck() == nil, "no answer to adopt")
         #expect(store.moshSupport == .couldNotTest("The mosh handshake timed out."))
     }
 
@@ -125,7 +125,7 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, connectGate: gate)
         let store = makeStore(connector: connector)
-        let run = Task { await store.runMoshSupportCheck() }
+        let run = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached connect gate") { await gate.entryCount > 0 }
         store.setHostEnabled(false)
         store.setHostEnabled(true)
@@ -142,7 +142,7 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         await transport.gateNextMoshProbe(on: gate)
         let store = makeStore(connector: HostProbeConnector(transport: transport))
-        let run = Task { await store.runMoshSupportCheck() }
+        let run = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached proof gate") { await gate.entryCount > 0 }
         store.setHostEnabled(false)
         await gate.open()
@@ -354,7 +354,7 @@ struct HostOnboardingLifecycleTests {
         let (store, _, replacement) = await mismatchedHost(pins, host: host, jumpKeyBlob: jumpBlob)
         #expect(store.pendingHostKeyReplacement == replacement)
         await pins.forget(host: "jump.example", port: 2222)
-        let mosh = Task { await store.runMoshSupportCheck() }
+        let mosh = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("the Jump Host question should be up") { store.pendingFingerprint != nil }
         let question = try #require(store.pendingFingerprint)
         #expect(question.host == "jump.example")

@@ -116,7 +116,7 @@ struct HostOnboardingView: View {
             }
         }
         .sheet(isPresented: $isEditing) {
-            HostFormView(store: catalog, editing: host)
+            HostFormView(store: catalog, editing: host, console: console)
         }
         .alert(
             "Trust this Host?",
@@ -778,7 +778,13 @@ struct HostOnboardingView: View {
             if !isLiveConnected {
                 moshSupportRow
                 Button {
-                    Task { await store.runMoshSupportCheck() }
+                    let network = console?.moshTestNetwork
+                    Task {
+                        // The Console adopts the answer, so the badge, the
+                        // reason and the sessions agree with the test.
+                        guard let result = await store.runMoshSupportCheck() else { return }
+                        await console?.adoptMoshTest(result, for: host, startedOn: network)
+                    }
                 } label: {
                     Label("Test Mosh Support", systemImage: "bolt.horizontal")
                 }

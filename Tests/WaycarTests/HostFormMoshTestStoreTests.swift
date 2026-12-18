@@ -23,7 +23,7 @@ struct HostFormMoshTestStoreTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, detectionGate: gate)
         let store = makeStore(connector: connector)
-        let run = Task { await store.test(draft: draft, editing: nil) }
+        let run = Task { _ = await store.test(draft: draft, editing: nil) }
         try await waitUntil("form test reached detection gate") { await gate.entryCount > 0 }
         #expect(store.result(for: draft) == .testing)
         await store.test(draft: draft, editing: nil)
@@ -32,6 +32,7 @@ struct HostFormMoshTestStoreTests {
         await run.value
         #expect(store.result(for: draft) == .available)
         #expect(await transport.moshProbeCount == 1)
+        #expect(await store.test(draft: draft, editing: nil) == .available, "its answer, for the Console")
         try await waitUntil("form test transport closed") { await transport.isClosed }
     }
 
@@ -92,7 +93,7 @@ struct HostFormMoshTestStoreTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: ScriptedTransport(), detectionGate: gate)
         let store = makeStore(connector: connector)
-        let run = Task { await store.test(draft: draft, editing: nil) }
+        let run = Task { _ = await store.test(draft: draft, editing: nil) }
         try await waitUntil("form test reached detection gate") { await gate.entryCount > 0 }
         var edited = draft
         edited.port = "2222"
@@ -108,7 +109,7 @@ struct HostFormMoshTestStoreTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, connectGate: gate)
         let store = makeStore(connector: connector)
-        let run = Task { await store.test(draft: draft, editing: nil) }
+        let run = Task { _ = await store.test(draft: draft, editing: nil) }
         try await waitUntil("form test reached connect gate") { await gate.entryCount > 0 }
         var edited = draft
         edited.username = "other"
@@ -126,7 +127,7 @@ struct HostFormMoshTestStoreTests {
         let gate = ScriptedTransportCallGate()
         await transport.gateNextMoshProbe(on: gate)
         let store = makeStore(connector: HostProbeConnector(transport: transport))
-        let run = Task { await store.test(draft: draft, editing: nil) }
+        let run = Task { _ = await store.test(draft: draft, editing: nil) }
         try await waitUntil("form test reached proof gate") { await gate.entryCount > 0 }
         var edited = draft
         edited.jumpAddress = "jump.example"

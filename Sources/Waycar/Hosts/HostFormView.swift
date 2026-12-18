@@ -10,6 +10,9 @@ struct HostFormView: View {
     /// The Host a new one is being copied from; nil unless duplicating.
     var duplicating: Host?
     var onSaved: ((Host) -> Void)?
+    /// The Console, which adopts a mosh test of the Host as saved
+    /// (`ConsoleStore.adoptMoshTest`); nil when adding a Host.
+    var console: ConsoleStore?
     private let addMethod: HostAddMethod
 
     @State private var draft: HostDraft
@@ -32,11 +35,13 @@ struct HostFormView: View {
     init(
         store: HostStore, editing: Host? = nil, duplicating: Host? = nil,
         prefilled: HostDraft? = nil, addMethod: HostAddMethod = .manual,
+        console: ConsoleStore? = nil,
         onSaved: ((Host) -> Void)? = nil
     ) {
         self.store = store
         self.editing = editing
         self.duplicating = duplicating
+        self.console = console
         self.onSaved = onSaved
         self.addMethod = addMethod
         let draft =
@@ -145,7 +150,16 @@ struct HostFormView: View {
                 Section {
                     moshTestRow
                     Button("Test Mosh on this Host") {
-                        Task { await moshTestStore.test(draft: draft, editing: editing) }
+                        let tested = draft
+                        let network = console?.moshTestNetwork
+                        Task {
+                            // A test of the Host as saved counts for its
+                            // sessions too; an edited address only here.
+                            guard let result = await moshTestStore.test(draft: tested, editing: editing),
+                                let editing, let host = tested.makeHost(id: editing.id)
+                            else { return }
+                            await console?.adoptMoshTest(result, for: host, startedOn: network)
+                        }
                     }
                     // A Disabled Host is never contacted, not even by this test.
                     .disabled(moshTest == .testing || isEditingDisabledHost)

@@ -14,7 +14,10 @@ import Foundation
 /// - **Settled**: the generation already probed or answered from memory, so
 ///   rebuilds do not pile up probes. A connect probe whose answer no longer
 ///   counts (the network changed) gives its generation back, unless it was
-///   cancelled: whatever cancelled it holds the claim.
+///   cancelled: whatever cancelled it holds the claim. Memory saying mosh is
+///   unavailable answers at once but settles nothing unless UDP was blocked:
+///   the Host may have been fixed since (mosh installed, a locale added), so
+///   the generation's connect probe checks again once it can.
 /// - **Re-probing**: the capsule's re-probe whose task has not ended
 ///   (testing); its token fences a Host removed and added back meanwhile.
 ///
@@ -175,11 +178,17 @@ struct MoshEligibilityMachine: StateMachine {
 
         case .reconcile(let hostID, let generation, let remembered, let canProbe, let reason):
             guard !isSettled(hostID, generation: generation) else { return [] }
-            if let remembered {
+            if let remembered, remembered || !Self.rechecks(reason) {
                 update(hostID) { $0.settledGeneration = generation }
                 guard !isInvalidated(hostID, through: generation) else { return [] }
                 update(hostID) { $0.outcome = Self.outcome(generation, remembered, reason) }
                 return []
+            }
+            if remembered == false, !isInvalidated(hostID, through: generation),
+                state[hostID]?.outcome.map({ $0.generation < generation }) ?? true
+            {
+                // Until the check lands, attaches go by what was remembered.
+                update(hostID) { $0.outcome = Self.outcome(generation, false, reason) }
             }
             guard canProbe, state[hostID]?.invalidation?.cause != .userChoseSSH else { return [] }
             update(hostID) { $0.settledGeneration = generation }
@@ -235,6 +244,12 @@ struct MoshEligibilityMachine: StateMachine {
             }
             return []
         }
+    }
+
+    /// Whether a remembered no is checked again on the next connection: the
+    /// Host can be fixed at any time, a network that blocks UDP rarely is.
+    private static func rechecks(_ reason: MoshUnavailableReason?) -> Bool {
+        reason != .udpBlocked
     }
 
     /// An answer's outcome: a reason belongs only to an unavailable one.

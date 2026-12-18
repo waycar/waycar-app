@@ -186,6 +186,32 @@ struct MoshProbeOutcome: Equatable {
         }
     }
 
+    /// The network a Host page or Host form mosh test starts on, which
+    /// `adoptMoshTest` checks its answer against.
+    var moshTestNetwork: NetworkPathKey? { moshFastPath.currentNetwork }
+
+    /// A mosh test the Host page or the Host form ran over a connection of
+    /// its own. For the Host as saved, its answer counts like the Console's
+    /// own probe: remembered for the network it began on, unless the device
+    /// has moved since. Where the Host's live state says otherwise, the
+    /// Console retests over its own connection, as the capsule's tap does,
+    /// so the badge, the reason and the sessions follow the test.
+    func adoptMoshTest(
+        _ result: MoshProbeResult, for tested: Host, startedOn network: NetworkPathKey?
+    ) async {
+        guard !SampleHost.isSample(tested.id), let host = catalog[tested.id],
+            ConsoleInventoryCache.Target(host) == ConsoleInventoryCache.Target(tested),
+            network == moshFastPath.currentNetwork
+        else { return }
+        moshFastPath.availability.record(
+            result.isAvailable ? .available : .unavailable, reason: result.unavailableReason,
+            for: host, network: network)
+        let shown: MoshHostCapsuleState =
+            result.isAvailable ? .available : .unavailable(result.unavailableReason)
+        guard moshCapsuleState(for: host.id) != shown else { return }
+        await forceMoshReprobe(for: host.id)
+    }
+
     private func startMoshProbe(
         on hostID: Host.ID, _ probe: @escaping @MainActor () async -> Void
     ) {

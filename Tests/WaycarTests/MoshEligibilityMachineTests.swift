@@ -88,7 +88,7 @@ struct MoshEligibilityMachineTests {
 
         var remembered = Machine()
         _ = remembered.handle(.reconcile(
-            host, generation: 1, remembered: false, canProbe: true, rememberedReason: .noUTF8Locale))
+            host, generation: 1, remembered: false, canProbe: false, rememberedReason: .noUTF8Locale))
         #expect(remembered.outcome(of: host)?.reason == .noUTF8Locale)
 
         var silent = available
@@ -103,6 +103,41 @@ struct MoshEligibilityMachineTests {
         _ = retested.handle(.reprobeEnded(
             host, token: 1, generation: 1, available: true, reason: .notInstalled))
         #expect(retested.outcome(of: host) == Machine.Outcome(generation: 1, available: true))
+    }
+
+    /// A remembered no answers at once, but the Host may have been fixed
+    /// since, so the generation still gets its connect probe once it can;
+    /// only UDP blocked on this network settles from memory.
+    @Test func aRememberedNoIsCheckedAgainOncePerGeneration() {
+        var machine = Machine()
+        #expect(machine.handle(.reconcile(
+            host, generation: 1, remembered: false, canProbe: false,
+            rememberedReason: .notInstalled)).isEmpty)
+        #expect(machine.knownAvailability(of: host) == false, "attaches go by memory meanwhile")
+        #expect(!machine.isSettled(host, generation: 1))
+        #expect(
+            machine.handle(.reconcile(
+                host, generation: 1, remembered: false, canProbe: true,
+                rememberedReason: .notInstalled))
+                == [.startProbe(host, .connect(generation: 1))])
+        #expect(machine.handle(.reconcile(
+            host, generation: 1, remembered: false, canProbe: true,
+            rememberedReason: .notInstalled)).isEmpty, "once per generation")
+        #expect(
+            machine.handle(.connectProbeFinished(host, generation: 1, available: true, cancelled: false))
+                == [.upgrade(host, connectingOnly: true)])
+        #expect(machine.knownAvailability(of: host) == true)
+
+        var olderMemory = Machine()
+        _ = olderMemory.handle(.reconcile(host, generation: 1, remembered: false, canProbe: false))
+        #expect(!olderMemory.isSettled(host, generation: 1), "a reason not recorded is checked too")
+
+        var blocked = Machine()
+        #expect(blocked.handle(.reconcile(
+            host, generation: 1, remembered: false, canProbe: true,
+            rememberedReason: .udpBlocked)).isEmpty)
+        #expect(blocked.isSettled(host, generation: 1))
+        #expect(blocked.outcome(of: host)?.reason == .udpBlocked)
     }
 
     @Test func anAvailableConnectProbeUpgradesConnectingAttaches() {

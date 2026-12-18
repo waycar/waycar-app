@@ -84,6 +84,40 @@ private struct ConsoleMoshProbeTests {
         store.setHosts([])
     }
 
+    /// A Host page or Host form test that finds mosh moves the Host to
+    /// mosh: the Console adopts its answer and retests over its own
+    /// connection, so the badge never stays on SSH after a test said mosh
+    /// works. An edited address's test, or the answer already shown,
+    /// changes nothing.
+    @Test func aHostTestThatFindsMoshMovesTheHostToMosh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(snapshot: .fixture())
+        let store = makeStore(transports: [host.id: transport])
+
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the connect-time probe should find no mosh-server") {
+            store.moshCapsuleState(for: host.id) == .unavailable(.notInstalled)
+        }
+        // The user installs mosh and tests from the Host's page.
+        await transport.setMoshProbeResult(.available)
+        await store.adoptMoshTest(.available, for: host, startedOn: store.moshTestNetwork)
+        try await waitUntil("the Console's own retest should prove mosh") {
+            store.moshCapsuleState(for: host.id) == .available
+        }
+        #expect(await transport.moshProbeCount == 2)
+
+        var edited = host
+        edited.address = "elsewhere.example"
+        await store.adoptMoshTest(.unavailable(.notInstalled), for: edited, startedOn: store.moshTestNetwork)
+        await store.adoptMoshTest(.available, for: host, startedOn: store.moshTestNetwork)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.moshCapsuleState(for: host.id) == .available)
+        #expect(await transport.moshProbeCount == 2)
+
+        store.setHosts([])
+    }
+
     @Test func aFailedProbeCachesUnavailable() async throws {
         let host = Host.fixture()
         let transport = ScriptedTransport(snapshot: .fixture())
