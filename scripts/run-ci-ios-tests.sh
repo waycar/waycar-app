@@ -49,7 +49,7 @@ esac
 export PYTHONDONTWRITEBYTECODE=1
 
 # Fixture ports are a contiguous block that a run claims at startup rather than
-# twenty fixed numbers every run shares. Fixed numbers made this script a
+# twenty-one fixed numbers every run shares. Fixed numbers made this script a
 # machine-wide mutex: whichever run started second failed its port preflight and
 # could only wait for the first to finish.
 #
@@ -59,7 +59,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 # Must equal the number of ports assign_port_block sets; assign_port_block
 # asserts that itself rather than trusting this comment.
-port_block_size=20
+port_block_size=21
 # The historical block. A run that finds the machine idle still lands exactly
 # here, so the common case is unchanged.
 port_block_base_default=55222
@@ -115,6 +115,7 @@ password_pid=""
 fake_herdr_pid=""
 # The one-Agent herdr MoshAttachE2ETests attaches through mosh.
 mosh_herdr_pid=""
+mosh_c_utf8_pid=""
 weak_network_pid=""
 core_pid=""
 codex_pid=""
@@ -172,8 +173,8 @@ zellij_pid=""
 zellij_fixture_configuration_base64=""
 
 # The mosh attach fixture (MoshAttachE2ETests): the machine's mosh-server,
-# linked into the fixture PATH, and a one-Agent herdr whose pane attaches
-# through it.
+# wrapped in the fixture PATH, and a one-Agent herdr whose pane attaches
+# through it. A second sshd simulates a Host with only the C.UTF-8 locale.
 mosh_fixture_available=0
 mosh_fixture_configuration_base64=""
 
@@ -1417,7 +1418,7 @@ start_unprivileged_sshd() {
 }
 
 # The single place fixture ports are named. Every other reference in this
-# script, and every port the tests are handed, comes from these nineteen
+# script, and every port the tests are handed, comes from these
 # variables, so moving the base moves the whole fixture.
 assign_port_block() {
     local base=$1
@@ -1452,7 +1453,9 @@ assign_port_block() {
     opencode_model_port=$((base + 17))
     opencode_server_port=$((base + 18))
     zellij_port=$((base + 19))
-    highest=$zellij_port
+    # A mosh Host whose locale database contains only C.UTF-8.
+    mosh_c_utf8_port=$((base + 20))
+    highest=$mosh_c_utf8_port
     if [[ "$highest" -ne "$((base + port_block_size - 1))" ]]; then
         echo "assign_port_block assigns past port_block_size=$port_block_size" >&2
         exit 1
@@ -2083,7 +2086,7 @@ elif [[ "$ci_lane" == "app" ]]; then
         "gate does not prove the tmux backend." >&2
 fi
 
-# mosh-server, linked into the fixture PATH like tmux: the mosh probe and
+# mosh-server, wrapped in the fixture PATH: the mosh probe and
 # every bootstrap find it there. Homebrew's prefixes are checked too, since
 # the step's own PATH need not hold them.
 mosh_server_binary="$(command -v mosh-server || true)"
@@ -2093,7 +2096,46 @@ for candidate in /opt/homebrew/bin/mosh-server /usr/local/bin/mosh-server; do
     fi
 done
 if [[ -n "$mosh_server_binary" ]]; then
-    ln -s "$mosh_server_binary" "$fixture_dir/bin/mosh-server"
+    # macOS has en_US.UTF-8 regardless of PATH_LOCALE. Only the C.UTF-8
+    # sshd enables these wrappers, simulating a minimal Linux locale database
+    # without changing the machine or any other fixture session.
+    cat > "$fixture_dir/bin/locale" <<'SH'
+#!/bin/sh
+if [ -n "${WAYCAR_FIXTURE_UTF8_LOCALES:-}" ] && [ "$#" -eq 1 ] && [ "$1" = charmap ]; then
+    effective_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+    case " $WAYCAR_FIXTURE_UTF8_LOCALES " in
+        *" $effective_locale "*) echo UTF-8 ;;
+        *) echo US-ASCII ;;
+    esac
+    exit 0
+fi
+exec /usr/bin/locale "$@"
+SH
+    cat > "$fixture_dir/bin/mosh-server" <<'SH'
+#!/bin/sh
+if [ -n "${WAYCAR_FIXTURE_UTF8_LOCALES:-}" ]; then
+    previous=
+    for argument do
+        [ "$argument" != -- ] || break
+        if [ "$previous" = -l ]; then
+            case "$argument" in
+                LANG=*)
+                    case " $WAYCAR_FIXTURE_UTF8_LOCALES " in
+                        *" ${argument#LANG=} "*) ;;
+                        *)
+                            echo 'mosh-server needs a UTF-8 native locale to run.' >&2
+                            exit 1
+                            ;;
+                    esac
+                    ;;
+            esac
+        fi
+        previous=$argument
+    done
+fi
+SH
+    printf 'exec "%s" "$@"\n' "$mosh_server_binary" >> "$fixture_dir/bin/mosh-server"
+    chmod 755 "$fixture_dir/bin/locale" "$fixture_dir/bin/mosh-server"
     mosh_fixture_available=1
 elif [[ "$ci_lane" == "app" && "$mandatory_matrix" == "1" ]]; then
     echo "mosh-server is required for the mandatory mosh attach suite" >&2
@@ -2132,6 +2174,8 @@ fi
 # only PATH the product ever sees on this Host, so assert socat is absent from
 # it rather than from the machine: a developer with socat in Homebrew still runs
 # a genuinely socat-free Host.
+# Keep fixture-bin first: the mosh bootstrap appends extra PATH entries,
+# so locale must resolve to the locale-database wrapper before /usr/bin.
 fixture_session_path="$fixture_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 IFS=':' read -r -a fixture_path_entries <<< "$fixture_session_path"
 for entry in "${fixture_path_entries[@]}"; do
@@ -2199,6 +2243,7 @@ jump_forwarding_denied_config="$fixture_dir/sshd-jump-forwarding-denied.conf"
 pairing_config="$fixture_dir/sshd-pairing.conf"
 pairing_mismatched_config="$fixture_dir/sshd-pairing-mismatched.conf"
 password_config="$fixture_dir/sshd-password.conf"
+mosh_c_utf8_config="$fixture_dir/sshd-mosh-c-utf8.conf"
 
 # DEBUG1, not VERBOSE: VERBOSE stops at "Starting session", so a client that
 # never sees its channel reply (#343: exec request timed out 5s after sshd had
@@ -2319,6 +2364,15 @@ printf '%s\n' \
     "AllowStreamLocalForwarding yes" \
     >> "$jump_forwarding_denied_config"
 
+if [[ "$mosh_fixture_available" == "1" ]]; then
+    write_common_config \
+        "$mosh_c_utf8_port" \
+        "$fixture_dir/host_ed25519" \
+        "$fixture_dir/sshd-mosh-c-utf8.pid" \
+        "HOME=$fixture_home TMUX_TMPDIR=$tmux_tmpdir WAYCAR_FIXTURE_UTF8_LOCALES=C.UTF-8" \
+        > "$mosh_c_utf8_config"
+fi
+
 write_pairing_config() {
     local listen_address=$1
     local host_key=$2
@@ -2421,6 +2475,10 @@ pairing_pid=$started_sshd_pid
 start_unprivileged_sshd \
     "$pairing_mismatched_config" "$fixture_dir/sshd-pairing-mismatched.log"
 pairing_mismatched_pid=$started_sshd_pid
+if [[ "$mosh_fixture_available" == "1" ]]; then
+    start_unprivileged_sshd "$mosh_c_utf8_config" "$fixture_dir/sshd-mosh-c-utf8.log"
+    mosh_c_utf8_pid=$started_sshd_pid
+fi
 
 # The herdr-core fixture (WAY-519): the 15 tests of CoreTransportE2ETests run
 # against the real, pinned herdr-core behind a user-mode sshd whose sessions
@@ -2872,6 +2930,10 @@ fixture_ports=(
     "$weak_network_port"
     "$weak_network_control_port"
 )
+if [[ -n "$mosh_c_utf8_pid" ]]; then
+    fixture_pids+=("$mosh_c_utf8_pid")
+    fixture_ports+=("$mosh_c_utf8_port")
+fi
 if [[ -n "$core_pid" ]]; then
     fixture_pids+=("$core_pid")
     fixture_ports+=("$core_port")
@@ -2993,8 +3055,9 @@ fi
 fixture_configuration_base64=$(encode_fixture_configuration "$fixture_tmux_version")
 if [[ "$mosh_fixture_available" == "1" ]]; then
     mosh_fixture_configuration_base64=$(printf \
-        '{"host":"127.0.0.1","port":%s,"username":"%s","deviceKeySeed":"%s","homePath":"%s","socketPath":"%s","paneID":"%s"}' \
+        '{"host":"127.0.0.1","port":%s,"cUTF8Port":%s,"username":"%s","deviceKeySeed":"%s","homePath":"%s","socketPath":"%s","paneID":"%s"}' \
         "$modern_port" \
+        "$mosh_c_utf8_port" \
         "$fixture_username" \
         "$device_key_seed" \
         "$fixture_home" \
@@ -3196,6 +3259,7 @@ assert_full_lane_coverage() {
         printf '%s\n' \
             '"the probe passes and an Agent bootstrap reaches its pane over UDP"' \
             '"an Agent attach on a Host whose mosh probe passed rides mosh"' \
+            '"on a Host whose only UTF-8 locale is C.UTF-8 an Agent attach rides mosh"' \
             >> "$covered"
         LC_ALL=C sort -u -o "$covered" "$covered"
     fi
@@ -3330,9 +3394,11 @@ if [[ "$mosh_fixture_available" == "1" ]]; then
         WAYCAR_SSH_E2E_TIMEOUT_SCALE \
         WAYCAR_PAIRING_E2E_CONFIG \
         WAYCAR_MOSH_E2E_CONFIG
-    run_suite MoshAttachE2ETests 2 1 0 MoshAttachE2ETests
+    run_suite MoshAttachE2ETests 3 1 0 MoshAttachE2ETests
     assert_behavior "Agent attach rides mosh" MoshAttachE2ETests \
         '"an Agent attach on a Host whose mosh probe passed rides mosh"'
+    assert_behavior "C.UTF-8-only Host attaches over mosh" MoshAttachE2ETests \
+        '"on a Host whose only UTF-8 locale is C.UTF-8 an Agent attach rides mosh"'
     stop_mosh_fixture_servers || exit 1
 fi
 

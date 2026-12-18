@@ -1319,7 +1319,7 @@ struct MoshStallRecoveryTests {
 ///
 /// The fixture (`scripts/run-ci-ios-tests.sh`) serves a one-Agent herdr
 /// (`fake-herdr-streamlocal.py --static-agent`) behind the direct fixture
-/// sshd, and links the machine's `mosh-server` into the fixture PATH. The
+/// sshd, and wraps the machine's `mosh-server` in the fixture PATH. The
 /// Agent's attach command is the fixture's `fake-attach`, which prints
 /// `TTY-OK` and its arguments: read back through mosh, that proves the
 /// session reached the pane. Until this suite, no test checked the
@@ -1376,6 +1376,31 @@ struct MoshAttachE2ETests {
         do {
             try await console.start()
             try await waitUntil("the probe should prove mosh") {
+                console.store.moshProbe(for: console.host.id)?.available == true
+            }
+
+            let entry = try console.openAgent()
+            try await waitUntil("the Agent's terminal should go live") {
+                entry.attach.terminalStatus == .live
+            }
+            #expect(entry.attach.lastSessionFlavor == .mosh, "the attach rode SSH")
+            #expect(entry.attach.terminalRunsLiveMosh)
+            #expect(console.fastPath.sessions.count == 1, "one mosh session runs")
+        } catch {
+            await console.end()
+            throw error
+        }
+        await console.end()
+    }
+
+    @MainActor
+    @Test("on a Host whose only UTF-8 locale is C.UTF-8 an Agent attach rides mosh")
+    func cUTF8OnlyHostAttachesOverMosh() async throws {
+        let fixture = try #require(MoshAttachE2EEnvironment.current)
+        let console = MoshAttachConsole(fixture, port: fixture.cUTF8Port)
+        do {
+            try await console.start()
+            try await waitUntil("the C.UTF-8-only Host's probe should prove mosh") {
                 console.store.moshProbe(for: console.host.id)?.available == true
             }
 

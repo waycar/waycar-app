@@ -252,9 +252,9 @@ final class MoshAttachConsole {
     private let defaultsSuite: String
     private let defaults: UserDefaults
 
-    init(_ fixture: MoshAttachE2EEnvironment) {
+    init(_ fixture: MoshAttachE2EEnvironment, port: Int? = nil) {
         let host = Host(
-            name: "Mosh fixture", address: fixture.host, port: fixture.port,
+            name: "Mosh fixture", address: fixture.host, port: port ?? fixture.port,
             username: fixture.username, authMethod: .password)
         self.host = host
         // The Host's password unlocks nothing: the connector signs in with
@@ -351,6 +351,7 @@ struct MoshFixtureConnector: TransportConnector {
 struct MoshAttachE2EEnvironment: Sendable {
     let host: String
     let port: Int
+    let cUTF8Port: Int
     let username: String
     let deviceKey: Curve25519.Signing.PrivateKey
     let homePath: String
@@ -365,8 +366,9 @@ struct MoshAttachE2EEnvironment: Sendable {
             let deviceKey = try? RealSSHFixture.deviceKey(seed: fixture.deviceKeySeed)
         else { return nil }
         return MoshAttachE2EEnvironment(
-            host: fixture.host, port: fixture.port, username: fixture.username,
-            deviceKey: deviceKey, homePath: fixture.homePath, socketPath: fixture.socketPath,
+            host: fixture.host, port: fixture.port, cUTF8Port: fixture.cUTF8Port,
+            username: fixture.username, deviceKey: deviceKey,
+            homePath: fixture.homePath, socketPath: fixture.socketPath,
             paneID: fixture.paneID)
     }()
 
@@ -396,6 +398,7 @@ struct MoshAttachE2EEnvironment: Sendable {
     private struct Fixture: Decodable {
         let host: String
         let port: Int
+        let cUTF8Port: Int
         let username: String
         let deviceKeySeed: String
         let homePath: String
