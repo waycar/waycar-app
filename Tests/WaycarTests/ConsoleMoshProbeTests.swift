@@ -17,15 +17,21 @@ private struct ConsoleMoshProbeTests {
     private func makeStore(
         transports: [Host.ID: ScriptedTransport]
     ) -> ConsoleStore {
+        makeStore { host in
+            guard let transport = transports[host.id] else {
+                throw TransportError.sshUnreachable(detail: "unscripted host")
+            }
+            return transport
+        }
+    }
+
+    private func makeStore(
+        connect: @escaping @Sendable (Host) async throws -> any Transport
+    ) -> ConsoleStore {
         ConsoleStore(snapshotRetryDelay: .milliseconds(10)) { host, _, subscriptions in
             EventsSession(
                 subscriptions: subscriptions,
-                connect: {
-                    guard let transport = transports[host.id] else {
-                        throw TransportError.sshUnreachable(detail: "unscripted host")
-                    }
-                    return transport
-                },
+                connect: { try await connect(host) },
                 reconnectPolicy: Self.fastPolicy,
                 keepalive: nil)
         }
@@ -287,9 +293,17 @@ private struct ConsoleMoshProbeTests {
     /// its answer (MOSH-02).
     @Test func aStaleReprobeLeavesTheReaddedHostsReprobeAlone() async throws {
         let host = Host.fixture()
-        let transport = ScriptedTransport(snapshot: .fixture())
-        await transport.setMoshProbeAvailable(true)
-        let store = makeStore(transports: [host.id: transport])
+        let removed = ScriptedTransport(snapshot: .fixture())
+        await removed.setMoshProbeAvailable(true)
+        // The re-added Host dials a connection of its own, as a real one
+        // does: the removed Host's session ends in the background, and on a
+        // slow runner its events channel was still open on a shared scripted
+        // transport when the new session subscribed, which refused it for
+        // good (`eventsChannelAlreadyOpen`, CI run 50268091110).
+        let readded = ScriptedTransport(snapshot: .fixture())
+        await readded.setMoshProbeAvailable(true)
+        let connections = ScriptedHostConnections([removed, readded])
+        let store = makeStore { _ in try await connections.connect() }
         store.setHosts([host])
         await store.resume()
         try await waitUntil("the connect-time probe should land") {
@@ -297,7 +311,7 @@ private struct ConsoleMoshProbeTests {
         }
 
         let stale = ScriptedTransportCallGate()
-        await transport.gateNextMoshProbe(on: stale)
+        await removed.gateNextMoshProbe(on: stale)
         await store.forceMoshReprobe(for: host.id)
         try await waitUntil("the first re-probe should reach its gate") { await stale.entryCount == 1 }
         #expect(store.moshCapsuleState(for: host.id) == .testing)
@@ -306,11 +320,11 @@ private struct ConsoleMoshProbeTests {
 
         store.setHosts([host])
         try await waitUntil("the re-added Host's connect-time probe should land") {
-            await transport.moshProbeCount == 3 && store.moshCapsuleState(for: host.id) == .available
+            await readded.moshProbeCount == 1 && store.moshCapsuleState(for: host.id) == .available
         }
-        await transport.setMoshProbeAvailable(false)
+        await readded.setMoshProbeAvailable(false)
         let current = ScriptedTransportCallGate()
-        await transport.gateNextMoshProbe(on: current)
+        await readded.gateNextMoshProbe(on: current)
         await store.forceMoshReprobe(for: host.id)
         try await waitUntil("the second re-probe should reach its gate") { await current.entryCount == 1 }
 
@@ -322,7 +336,8 @@ private struct ConsoleMoshProbeTests {
         try await waitUntil("the second re-probe's answer should land") {
             store.moshCapsuleState(for: host.id) == .unavailable
         }
-        #expect(await transport.moshProbeCount == 4)
+        #expect(await removed.moshProbeCount == 2)
+        #expect(await readded.moshProbeCount == 2)
         store.setHosts([])
     }
 }
