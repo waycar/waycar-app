@@ -1257,9 +1257,9 @@ struct MoshStallRecoveryTests {
 /// sshd, and links the machine's `mosh-server` into the fixture PATH. The
 /// Agent's attach command is the fixture's `fake-attach`, which prints
 /// `TTY-OK` and its arguments: read back through mosh, that proves the
-/// session reached the pane. 1.4.x to 1.5.1 attached every Agent over SSH
-/// on Hosts whose mosh test passed, and nothing below the Console could see
-/// it.
+/// session reached the pane. Until this suite, no test checked the
+/// attach's mosh choice against a real Host: the flow tests script the
+/// transport, and the real-server suites stop below the Console.
 @Suite(
     "Mosh attach e2e",
     .enabled(
@@ -1274,15 +1274,30 @@ struct MoshAttachE2ETests {
     func probeAndBootstrapReachThePane() async throws {
         let fixture = try #require(MoshAttachE2EEnvironment.current)
         let transport = try await WaycarSSHTransport.connect(settings: fixture.settings())
-        #expect(try await transport.probeMoshServer())
-        let bootstrap = try await transport.runMoshBootstrap(
-            TerminalAttachRequest(
-                target: .agentPane(fixture.paneID), takeover: true, cols: 80, rows: 24))
-        #expect(bootstrap.host == fixture.host)
-        let session = MoshAttachSession.make(bootstrap: bootstrap, cols: 80, rows: 24)
-        let screen = try await Self.read(session, until: "ARGS:\(fixture.paneID) --takeover")
-        #expect(screen.contains("TTY-OK"))
-        await session.end()
+        do {
+            #expect(try await transport.probeMoshServer())
+            let bootstrap = try await transport.runMoshBootstrap(
+                TerminalAttachRequest(
+                    target: .agentPane(fixture.paneID), takeover: true, cols: 80, rows: 24))
+            #expect(bootstrap.host == fixture.host)
+            let session = MoshAttachSession.make(bootstrap: bootstrap, cols: 80, rows: 24)
+            let marker = "ARGS:\(fixture.paneID) --takeover"
+            let screen: String
+            do {
+                screen = try await Self.read(session, until: marker)
+            } catch {
+                // The shutdown handshake ends the server's attach now, not
+                // after its network timeout.
+                await session.end()
+                throw error
+            }
+            await session.end()
+            #expect(screen.contains(marker), "the attach command never ran on the pane")
+            #expect(screen.contains("TTY-OK"))
+        } catch {
+            try? await transport.close()
+            throw error
+        }
         try await transport.close()
     }
 
@@ -1293,20 +1308,24 @@ struct MoshAttachE2ETests {
     func agentAttachRidesMosh() async throws {
         let fixture = try #require(MoshAttachE2EEnvironment.current)
         let console = MoshAttachConsole(fixture)
-        defer { console.tearDown() }
-        try await console.start()
-        try await waitUntil("the probe should prove mosh") {
-            console.store.moshProbe(for: console.host.id)?.available == true
-        }
+        do {
+            try await console.start()
+            try await waitUntil("the probe should prove mosh") {
+                console.store.moshProbe(for: console.host.id)?.available == true
+            }
 
-        let entry = try console.openAgent()
-        try await waitUntil("the Agent's terminal should go live") {
-            entry.attach.terminalStatus == .live
+            let entry = try console.openAgent()
+            try await waitUntil("the Agent's terminal should go live") {
+                entry.attach.terminalStatus == .live
+            }
+            #expect(entry.attach.lastSessionFlavor == .mosh, "the attach rode SSH")
+            #expect(entry.attach.terminalRunsLiveMosh)
+            #expect(console.fastPath.sessions.count == 1, "one mosh session runs")
+        } catch {
+            await console.end()
+            throw error
         }
-        #expect(entry.attach.lastSessionFlavor == .mosh, "the attach rode SSH")
-        #expect(entry.attach.terminalRunsLiveMosh)
-        #expect(console.fastPath.sessions.count == 1, "one mosh session runs")
-        await console.leave()
+        await console.end()
     }
 
     /// Reads `session`'s rendered output until it shows `marker`.

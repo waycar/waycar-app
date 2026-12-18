@@ -302,12 +302,10 @@ final class MoshAttachConsole {
     }
 
     /// Ends the Agent's terminal, so its mosh-server gets the shutdown
-    /// handshake instead of waiting out its network timeout.
-    func leave() async {
+    /// handshake instead of waiting out its network timeout, then the
+    /// Host's projections.
+    func end() async {
         await store.agentTerminals.suspend()
-    }
-
-    func tearDown() {
         store.setHosts([])
         defaults.removePersistentDomain(forName: defaultsSuite)
     }
