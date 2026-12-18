@@ -30,7 +30,7 @@
     "wrangler": "^4.173.1"
   },
   "dependencies": {
-    "posthog-js": "^1.457.14"
+    "posthog-js": "^1.460.0"
   },
   "overrides": {
     "css-what": "^8.1.0"
