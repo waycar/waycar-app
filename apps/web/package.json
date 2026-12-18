@@ -21,13 +21,13 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "@astrojs/markdown-satteri": "0.4.10",
-    "@types/node": "^26.6.11",
-    "astro": "^7.4.14",
+    "@astrojs/markdown-satteri": "0.5.0",
+    "@types/node": "^26.6.12",
+    "astro": "^7.5.1",
     "esbuild": "^0.28.2",
     "qrcode-generator": "^2.0.4",
     "typescript": "^6.0.3",
-    "wrangler": "^4.171.1"
+    "wrangler": "^4.173.1"
   },
   "dependencies": {
     "posthog-js": "^1.457.14"
