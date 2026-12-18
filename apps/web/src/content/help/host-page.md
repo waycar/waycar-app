@@ -22,7 +22,7 @@ From top to bottom:
 - **Backends.** On a Host with multiple Backends, visibility toggles are labelled **Show Herdr TUI sessions**, **Show Herdr Core sessions** and **Show tmux sessions**, for the Backends present. Hiding Herdr Core or tmux also stops that Backend's notifications; hiding Herdr TUI does not. Choose the runtime in **New Agent**, not here. **Session** is for Herdr TUI only. See [Waycar with herdr-core](/help/herdr-core).
 - **Codex.** **Codex server running** or **Codex server not running**, with **Start Codex server** when it is stopped. Checking starts nothing. **Show Codex threads** controls visibility on this Host. See [Waycar with Codex](/help/codex).
 - **OpenCode.** **OpenCode server running** or **OpenCode server not running**, with **Start OpenCode server** when it is stopped. Checking starts nothing. **Show OpenCode sessions** controls visibility on this Host. See [Waycar with OpenCode](/help/opencode).
-- **Mosh.** **Current Connection** with its MOSH or SSH badge and, on SSH, why and how to fix it. **Retest and Upgrade Sessions** tests mosh again. **Test Mosh Support** shows while the Host isn't connected. See [mosh](/help/mosh).
+- **Mosh.** **Current Connection** with its MOSH or SSH badge and, on SSH, why and how to fix it, then **Test Mosh Support**. See [mosh](/help/mosh).
 - **AI Usage.** Per-Host settings for [AI Usage with CodexBar](/help/ai-usage).
 - **Available Sessions.** herdr sessions you can switch to (below).
 - **Run Checks Again.**

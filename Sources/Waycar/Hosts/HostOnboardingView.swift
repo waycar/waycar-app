@@ -754,9 +754,10 @@ struct HostOnboardingView: View {
         }
     }
 
-    /// While the Console holds a live connection, its transport, why it is
-    /// SSH when it is, and the retest that upgrades its sessions; otherwise
-    /// this page's own handshake test over a connection of its own.
+    /// While the Console holds a live connection: its transport, why it is
+    /// SSH when it is, and the test that retests that connection (moving its
+    /// sessions to mosh on a pass). Otherwise this page's own handshake test
+    /// over a connection of its own, whose answer the Console adopts.
     private var moshSection: some View {
         Section {
             if let liveMoshState {
@@ -768,45 +769,44 @@ struct HostOnboardingView: View {
                 if isLiveConnected, let explanation = MoshExplanation(state: liveMoshState) {
                     MoshExplanationRow(explanation: explanation)
                 }
-                if let reprobeLiveMosh {
-                    Button(action: reprobeLiveMosh) {
-                        Label("Retest and Upgrade Sessions", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .disabled(liveMoshState == .testing)
-                }
             }
             if !isLiveConnected {
                 moshSupportRow
-                Button {
-                    let network = console?.moshTestNetwork
-                    Task {
-                        // The Console adopts the answer, so the badge, the
-                        // reason and the sessions agree with the test.
-                        guard let result = await store.runMoshSupportCheck() else { return }
-                        await console?.adoptMoshTest(result, for: host, startedOn: network)
-                    }
-                } label: {
-                    Label("Test Mosh Support", systemImage: "bolt.horizontal")
-                }
-                .disabled(store.moshSupport == .testing)
             }
+            Button(action: testMosh) {
+                Label("Test Mosh Support", systemImage: "bolt.horizontal")
+            }
+            .disabled(isLiveConnected ? liveMoshState == .testing : store.moshSupport == .testing)
         } header: {
             Text("Mosh")
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text(
-                    isLiveConnected
-                        ? "Agent sessions use mosh when it works, and SSH when it doesn't."
-                        : "Runs a real mosh handshake against this Host. Agent sessions "
-                            + "use mosh when it passes, and SSH when it doesn't.")
+                    "Runs a real mosh handshake against this Host. Agent sessions use mosh "
+                        + "when it passes, and SSH when it doesn't.")
                 HelpLink(.moshNotConnecting)
             }
         }
     }
 
-    /// The Console's connection is up, so its retest can answer for it.
+    /// The Console's connection is up, so its retest answers for it.
     private var isLiveConnected: Bool {
         liveMoshState != nil && reprobeLiveMosh != nil && connectionStatus == .connected
+    }
+
+    /// One test, whichever connection runs it: the Console's retest on its
+    /// live connection, or this page's own, whose answer the Console adopts
+    /// so the badge, the reason and the sessions agree with it.
+    private func testMosh() {
+        if isLiveConnected, let reprobeLiveMosh {
+            reprobeLiveMosh()
+            return
+        }
+        let network = console?.moshTestNetwork
+        Task {
+            guard let result = await store.runMoshSupportCheck() else { return }
+            await console?.adoptMoshTest(result, for: host, startedOn: network)
+        }
     }
 
     /// Tap-to-test row for the mosh handshake proof on this Host.

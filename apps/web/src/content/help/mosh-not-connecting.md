@@ -15,9 +15,9 @@ If mosh can't work on a Host, Waycar keeps your agents on SSH, so nothing breaks
 2. Look under **Mosh**. **Current Connection** shows **MOSH** or **SSH**.
 3. On **SSH**, the line below it says why, with the step that fixes it.
 
-After you fix the Host, tap **Retest and Upgrade Sessions**. When the test passes, open agent terminals move over to mosh. If you don't tap it, Waycar checks again the next time it connects to the Host.
+After you fix the Host, tap **Test Mosh Support**. When the test passes, open agent terminals move over to mosh. If you don't tap it, Waycar checks again the next time it connects to the Host.
 
-When the Host isn't connected, the page shows **Test Mosh Support** instead. It runs the same test over a connection of its own, and Waycar goes by its answer the next time it connects.
+When the Host isn't connected, **Test Mosh Support** runs the same test over a connection of its own, and Waycar goes by its answer the next time it connects.
 
 ## Mosh isn't installed on this Host
 
@@ -45,17 +45,17 @@ mosh-server started, but its UDP traffic never reached your phone. SSH works, so
 - If the Host is behind a router, forward those UDP ports to it.
 - Some networks block UDP, such as some office or hotel Wi-Fi. Try again from another network.
 
-Waycar remembers this per Host and per network for a day, so a network that blocks UDP goes straight to SSH next time. After you open the ports, tap **Retest and Upgrade Sessions**.
+Waycar remembers this per Host and per network for a day, so a network that blocks UDP goes straight to SSH next time. After you open the ports, tap **Test Mosh Support**.
 
 ## mosh-server didn't start on this Host
 
-mosh-server is installed but quit before it was ready. Run `mosh-server new` on the Host to see its error. **Test Mosh Support** also shows the last lines it printed.
+mosh-server is installed but quit before it was ready. Run `mosh-server new` on the Host to see its error. While the Host isn't connected, **Test Mosh Support** also shows the last lines it printed.
 
 ## Other messages
 
-- **Mosh hasn't been tested on this network yet.** Waycar tests mosh soon after it connects. Tap **Retest and Upgrade Sessions** to test it now.
-- **You chose SSH for this Host.** You tapped **Use SSH Instead** after a mosh session ended. Tap **Retest and Upgrade Sessions** to try mosh again.
-- **Mosh didn't work on this connection.** A mosh session failed, or the test couldn't finish. Tap **Retest and Upgrade Sessions** to try again.
+- **Mosh hasn't been tested on this network yet.** Waycar tests mosh soon after it connects. Tap **Test Mosh Support** to test it now.
+- **You chose SSH for this Host.** You tapped **Use SSH Instead** after a mosh session ended. Tap **Test Mosh Support** to try mosh again.
+- **Mosh didn't work on this connection.** A mosh session failed, or the test couldn't finish. Tap **Test Mosh Support** to try again.
 - **Couldn't run the mosh test.** Waycar couldn't reach the Host to test it. The reason shows below the message.
 
 ## Test while you edit a Host

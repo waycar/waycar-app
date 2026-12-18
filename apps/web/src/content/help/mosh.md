@@ -28,9 +28,9 @@ That's all. Waycar starts mosh over its SSH connection with a UTF-8 locale the H
 ## Test mosh
 
 1. Tap **Hosts**, then tap the Host.
-2. Under **Mosh**, tap **Retest and Upgrade Sessions**. When the Host isn't connected, tap **Test Mosh Support** instead.
+2. Under **Mosh**, tap **Test Mosh Support**.
 
-Waycar runs a real mosh handshake against the Host. On a pass, **Current Connection** reads **MOSH** and agent sessions ride mosh from then on. On a failure it reads **SSH**, with the reason and how to fix it, such as **Mosh isn't installed on this Host.** See [mosh isn't connecting](/help/mosh-not-connecting) for each reason.
+Waycar runs a real mosh handshake against the Host. On a pass, **Current Connection** reads **MOSH**, open agent terminals move over to mosh, and new ones ride it from the start. On a failure it reads **SSH**, with the reason and how to fix it, such as **Mosh isn't installed on this Host.** See [mosh isn't connecting](/help/mosh-not-connecting) for each reason.
 
 When you edit a Host, **Test Mosh on this Host** runs a check with the details in the form. It only works once Waycar already trusts the Host's key, so for a Host you just typed in, save it, trust its key on its page, and use **Test Mosh Support** instead. A failed test doesn't stop you from saving.
 

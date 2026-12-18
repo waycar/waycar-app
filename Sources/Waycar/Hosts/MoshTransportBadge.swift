@@ -85,17 +85,17 @@ struct MoshExplanation: Equatable {
         case .untested:
             self.init(
                 "Mosh hasn't been tested on this network yet.",
-                fix: "Tap Retest to test it now.", tone: .note)
+                fix: "Tap Test Mosh Support to test it now.", tone: .note)
         case .userChoseSSH:
             self.init(
                 "You chose SSH for this Host.",
-                fix: "Tap Retest to try mosh again.", tone: .note)
+                fix: "Tap Test Mosh Support to try mosh again.", tone: .note)
         case .unavailable(let reason?):
             self.init(reason)
         case .unavailable(.none):
             self.init(
                 "Mosh didn't work on this connection.",
-                fix: "Tap Retest to try again.")
+                fix: "Tap Test Mosh Support to try again.")
         }
     }
 
