@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -238,4 +239,167 @@ func pollUntil(
         try await Task.sleep(for: .milliseconds(5))
     }
     #expect(await condition(), comment, sourceLocation: sourceLocation)
+}
+
+/// One Console for the fixture Host, built as the app builds it: the
+/// production SSH session factory over a real connector, and a mosh fast
+/// path whose sessions are SwiftMosh's own.
+@MainActor
+final class MoshAttachConsole {
+    let host: Host
+    let fastPath: MoshFastPath
+    let store: ConsoleStore
+    private let defaultsSuite: String
+    private let defaults: UserDefaults
+
+    init(_ fixture: MoshAttachE2EEnvironment) {
+        let host = Host(
+            name: "Mosh fixture", address: fixture.host, port: fixture.port,
+            username: fixture.username, authMethod: .password)
+        self.host = host
+        // The Host's password unlocks nothing: the connector signs in with
+        // the fixture's Device Key, so no test touches the Keychain.
+        let secrets = InMemorySecretStore()
+        try? secrets.write(Data("unused".utf8), account: HostStore.passwordAccount(for: host.id))
+        let suite = "mosh-attach-e2e-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaultsSuite = suite
+        self.defaults = defaults
+        let path = ScriptedNetworkPathSource()
+        let fastPath = MoshFastPath(networkPath: path.monitor())
+        self.fastPath = fastPath
+        let store = ConsoleStore(
+            pins: PinnedAgentsStore(defaults: defaults),
+            unread: UnreadAgentsStore(defaults: defaults),
+            chatMode: ChatModeStore(defaults: defaults),
+            rowLayouts: AgentRowLayoutStore(defaults: defaults),
+            backendPreferences: HostBackendPreferences(defaults: defaults),
+            makeSession: ConsoleStore.sshSessionFactory(
+                connector: MoshFixtureConnector(fixture: fixture),
+                knownHosts: InMemoryKnownHostsStore(),
+                credentials: HostCredentialsProvider(secrets: secrets)),
+            detectBackends: { _ in .herdrOnly })
+        self.store = store
+        store.installMoshFastPath(fastPath)
+        path.read(ScriptedNetworkPathSource.home)
+    }
+
+    /// Connects the Host and waits for its one Agent.
+    func start() async throws {
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the fixture's Agent should arrive") { store.agents.count == 1 }
+    }
+
+    /// Opens the Agent's terminal as its detail does.
+    func openAgent() throws -> AgentTerminalCache.Entry {
+        let agent = try #require(store.agents.first)
+        let entry = store.agentTerminals.acquire(
+            agent: agent, console: store, composer: store.composerStore(for: agent),
+            ownerID: UUID(), windowLayout: { nil })
+        entry.attach.viewDidResize(cols: 80, rows: 24)
+        return entry
+    }
+
+    /// Ends the Agent's terminal, so its mosh-server gets the shutdown
+    /// handshake instead of waiting out its network timeout, then the
+    /// Host's projections.
+    func end() async {
+        await store.agentTerminals.suspend()
+        store.setHosts([])
+        defaults.removePersistentDomain(forName: defaultsSuite)
+    }
+}
+
+/// `SSHTransportConnector` aimed at the fixture: its Device Key, its
+/// one-Agent herdr socket and `fake-attach`, and no host key prompt.
+struct MoshFixtureConnector: TransportConnector {
+    let fixture: MoshAttachE2EEnvironment
+    let connector = SSHTransportConnector(
+        pool: HostSSHSessionPool(dialer: { try await HostSSHSession.dial(settings: $0) }))
+
+    func connect(settings: SSHTransportSettings) async throws -> any Transport {
+        try await connector.connect(settings: fixture.adapting(settings))
+    }
+
+    func connect(
+        settings: SSHTransportSettings, backend: HostBackend, replacing: PooledConnectionID?
+    ) async throws -> SharedTransport {
+        try await connector.connect(
+            settings: fixture.adapting(settings), backend: backend, replacing: replacing)
+    }
+
+    func keepConnection(_ connection: PooledConnectionID) async -> Bool {
+        await connector.keepConnection(connection)
+    }
+
+    func releaseKeptConnection(_ connection: PooledConnectionID) async {
+        await connector.releaseKeptConnection(connection)
+    }
+
+    func retireConnection(_ connection: PooledConnectionID) async {
+        await connector.retireConnection(connection)
+    }
+
+    func abandonDial(poolKey: String) async {
+        await connector.abandonDial(poolKey: poolKey)
+    }
+}
+
+/// `WAYCAR_MOSH_E2E_CONFIG`: the direct fixture sshd, the one-Agent herdr
+/// socket and the pane its Agent is in.
+struct MoshAttachE2EEnvironment: Sendable {
+    let host: String
+    let port: Int
+    let username: String
+    let deviceKey: Curve25519.Signing.PrivateKey
+    let homePath: String
+    let socketPath: String
+    let paneID: String
+
+    static let current: MoshAttachE2EEnvironment? = {
+        guard
+            let encoded = ProcessInfo.processInfo.environment["WAYCAR_MOSH_E2E_CONFIG"],
+            let data = Data(base64Encoded: encoded),
+            let fixture = try? JSONDecoder().decode(Fixture.self, from: data),
+            let deviceKey = try? RealSSHFixture.deviceKey(seed: fixture.deviceKeySeed)
+        else { return nil }
+        return MoshAttachE2EEnvironment(
+            host: fixture.host, port: fixture.port, username: fixture.username,
+            deviceKey: deviceKey, homePath: fixture.homePath, socketPath: fixture.socketPath,
+            paneID: fixture.paneID)
+    }()
+
+    /// Settings for a Transport of its own.
+    func settings() -> SSHTransportSettings {
+        adapting(
+            SSHTransportSettings(
+                host: host, port: port, username: username, credentials: .ed25519(deviceKey),
+                hostKeyPolicy: HostKeyPolicy(knownHosts: InMemoryKnownHostsStore()) { _ in true },
+                socket: .absolutePath(socketPath)))
+    }
+
+    /// `settings` pointed at the fixture: what the Console's factory built
+    /// from the Host, signed in with the fixture's key.
+    func adapting(_ settings: SSHTransportSettings) -> SSHTransportSettings {
+        var settings = settings
+        settings.credentials = .ed25519(deviceKey)
+        settings.hostKeyPolicy = HostKeyPolicy(knownHosts: InMemoryKnownHostsStore()) { _ in true }
+        settings.socket = .absolutePath(socketPath)
+        settings.attachCommand = "\(homePath)/.waycar-ci/fake-attach"
+        settings.terminalAttachCommand = "\(homePath)/.waycar-ci/fake-attach"
+        settings.wakesInLoginSession = false
+        settings.detectionSearchesSystemDirectories = false
+        return settings
+    }
+
+    private struct Fixture: Decodable {
+        let host: String
+        let port: Int
+        let username: String
+        let deviceKeySeed: String
+        let homePath: String
+        let socketPath: String
+        let paneID: String
+    }
 }

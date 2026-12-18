@@ -415,6 +415,9 @@ final class HostConsoleProjection {
                                 await mosh.finishBootstrap(request.target)
                             } catch {
                                 await mosh.finishBootstrap(request.target)
+                                Self.logSSHAttach(
+                                    "mosh bootstrap failed (\(NetworkAnalytics.Failure(error).rawValue))",
+                                    detail: error)
                                 // The mosh session never came up, so the SSH
                                 // path has not run yet on this connection:
                                 // ride it.
@@ -440,6 +443,12 @@ final class HostConsoleProjection {
                         }
                     }
                 }
+                if case .agentPane = request.target {
+                    // The Host's capsule reads SSH: no probe or session proved
+                    // mosh on this network (mosh-server missing, UDP blocked,
+                    // not tested yet) or the user chose SSH.
+                    Self.logSSHAttach("mosh is not proven for this Host on this network")
+                }
                 await handler.attachRouteDidResolve(
                     await Self.sshRoute(on: session, generation: generation))
                 await handler.transportDidBecomeReady(generation, flavor: .ssh)
@@ -460,6 +469,14 @@ final class HostConsoleProjection {
     ) async -> Bool {
         MoshTransportChoice.select(
             availability: await mosh.isAvailable(), target: request.target) == .mosh
+    }
+
+    /// Why an Agent attach rides SSH, never silently: `reason` holds fixed
+    /// words only, `detail` (a bootstrap's error) may name the Host.
+    private nonisolated static func logSSHAttach(_ reason: String, detail: (any Error)? = nil) {
+        let detail = detail.map { String(describing: $0) } ?? ""
+        NetworkLog.logger.notice(
+            "agent attach rides SSH: \(reason, privacy: .public) \(detail, privacy: .private)")
     }
 
     /// An SSH attach's route: the connection kept across the last
