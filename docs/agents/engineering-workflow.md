@@ -213,7 +213,11 @@ where your agent host has it ([Mac workflow](mac-workflow.md)).
   `SWIFTMOSH_REAL_E2E=1 swift test --package-path Packages/SwiftMosh`, which
   need a local `mosh-server`; without one, prove CI's SwiftMosh job on a
   draft PR (`gh pr create --draft`; the PR sweeper skips drafts) and close
-  it and delete its branch at submit.
+  it and delete its branch at submit. `mac_run test-swiftmosh` takes no
+  vars, so its real-server tests skip there: on the Mac, a throwaway commit
+  whose recipe sets `SWIFTMOSH_REAL_E2E=1` (in a loop, for a flake) is the
+  path. The agent host has a real `mosh-server` and `mosh-client` for a
+  throwaway client before any Mac time.
 - **Help pages** (`apps/web/src/content/help/`): run `npm run build` in
   `apps/web`, then, from the repository root, `make test-app
   TEST_FLAGS='-only-testing:WaycarTests/HelpCatalogTests'`. Both check the
