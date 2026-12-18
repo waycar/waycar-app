@@ -107,7 +107,7 @@ struct MoshBootstrapTests {
         #expect(
             command
                 .contains(
-                    "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 -- herdr agent attach \"$1\" --takeover"))
+                    "exec mosh-server new -c 256 -l LANG=$mosh_lang -- herdr agent attach \"$1\" --takeover"))
         #expect(command.contains("HERDR_SOCKET_PATH=\"$2\""))
         #expect(command.contains("'/home/user/.herdr/herdr.sock'"))
         #expect(command.contains("attach \"$1\" --takeover' mosh 'w1:p1'"))
@@ -142,12 +142,82 @@ struct MoshBootstrapTests {
         }
     }
 
-    /// Unbound, the invocation is exactly the one before #122, so every
-    /// builder's command is unchanged.
+    /// Unbound, the invocation is the one before #122 with the locale the
+    /// Host has, so every builder's command differs only in that.
     @Test func unboundServerInvocationIsUnchanged() {
         #expect(
             HostSSHSession.moshServerInvocation(bindsToPeer: false)
-                == "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 ")
+                == HostSSHSession.moshLocaleChoice
+                + "exec mosh-server new -c 256 -l LANG=$mosh_lang ")
+    }
+
+    /// mosh-server refuses to start without a UTF-8 locale, and many minimal
+    /// Linux images have only `C.UTF-8` (an Ubuntu 26.04 container did): the
+    /// exec picks `en_US.UTF-8` when the Host has it, else `C.UTF-8`, by
+    /// mosh-server's own test, the codeset under that locale.
+    @Test("the bootstrap picks a UTF-8 locale the Host has")
+    func localeChoiceTriesEnglishThenTheCLocale() {
+        #expect(
+            HostSSHSession.moshLocaleChoice
+                == "mosh_lang=en_US.UTF-8; for mosh_l in en_US.UTF-8 C.UTF-8; do "
+                + "if [ \"$(LC_ALL=$mosh_l locale charmap 2>/dev/null)\" = UTF-8 ]; then "
+                + "mosh_lang=$mosh_l; break; fi; done; ")
+        // It rides inside every builder's `/bin/sh -c '…'` and reads no
+        // positional argument.
+        #expect(!HostSSHSession.moshLocaleChoice.contains("'"))
+        #expect(!HostSSHSession.moshLocaleChoice.contains("$1"))
+        #expect(!HostSSHSession.moshLocaleChoice.contains("$2"))
+    }
+
+    /// What mosh-server 1.4.0 printed on an Ubuntu 26.04 container whose
+    /// only UTF-8 locale is `C.utf8`, asked for `en_US.UTF-8` (2026-12-18,
+    /// trimmed to the lines around the reason and the end of its `locale`
+    /// listing). The reason is far from the last lines.
+    static let localeRefusalOutput = """
+        The locale requested by LANG=en_US.UTF-8 isn't available here.
+        Running `locale-gen en_US.UTF-8' may be necessary.
+
+        mosh-server needs a UTF-8 native locale to run.
+
+        Unfortunately, the local environment (LC_ALL=C) specifies
+        the character set "US-ASCII",
+
+        The client-supplied environment (LANG=en_US.UTF-8) specifies
+        the character set "US-ASCII".
+
+        locale: Cannot set LC_CTYPE to default locale: No such file or directory
+        LANG=en_US.UTF-8
+        LC_IDENTIFICATION="en_US.UTF-8"
+        LC_ALL=
+        """
+
+    /// A probe bootstrap with no banner names why: a locale refusal reads as
+    /// no UTF-8 locale, anything else as mosh-server not starting, with its
+    /// output's last lines.
+    @Test func aBootstrapWithoutABannerSaysWhyMoshServerDidNotStart() {
+        #expect(
+            MoshProbeResult.failedStart(output: Data(Self.localeRefusalOutput.utf8))
+                == .unavailable(.noUTF8Locale))
+        #expect(
+            MoshProbeResult.failedStart(output: Data("bind: Address in use\nmosh-server: failed\n".utf8))
+                == .unavailable(
+                    .serverDidNotStart,
+                    detail: "mosh-server did not print a MOSH CONNECT banner."
+                        + " Exec output tail: bind: Address in use | mosh-server: failed"))
+    }
+
+    /// The probe looks for mosh-server on the PATH the bootstrap runs it
+    /// with, so a Mac's Homebrew mosh is found; fixtures leave the
+    /// machine-wide prefixes out, as detection does.
+    @Test func theProbeSearchesTheBootstrapsPath() {
+        #expect(
+            HostSSHSession.moshProbeCommand(searchesSystemDirectories: true)
+                == "/bin/sh -c 'export PATH=\"$PATH:\(HerdrHostPath.extraPATH)\"; command -v mosh-server'")
+        #expect(HostSSHSession.moshProbeCommand(searchesSystemDirectories: true).contains("/opt/homebrew/bin"))
+        let fixture = HostSSHSession.moshProbeCommand(searchesSystemDirectories: false)
+        #expect(fixture.contains(HerdrHostPath.homeExtraPATH))
+        #expect(!fixture.contains("/opt/homebrew/bin"))
+        #expect(HerdrHostPath.pathExport.contains(HerdrHostPath.extraPATH))
     }
 
     /// Bound, mosh-server takes `-s` (the address the SSH connection arrived
@@ -157,9 +227,10 @@ struct MoshBootstrapTests {
     func boundServerInvocationIsTheLoopbackGuardText() {
         #expect(
             HostSSHSession.moshServerInvocation(bindsToPeer: true)
-                == "mosh_addr=${SSH_CONNECTION% *}; case ${mosh_addr##* } in "
+                == HostSSHSession.moshLocaleChoice
+                + "mosh_addr=${SSH_CONNECTION% *}; case ${mosh_addr##* } in "
                 + "\"\"|127.*|::1|::ffff:127.*) mosh_bind= ;; *) mosh_bind=-s ;; esac; "
-                + "exec mosh-server new $mosh_bind -c 256 -l LANG=en_US.UTF-8 ")
+                + "exec mosh-server new $mosh_bind -c 256 -l LANG=$mosh_lang ")
     }
 
     @Test("a numeric Host literal pins mosh to itself, a name does not", arguments: [
@@ -195,7 +266,8 @@ struct MoshBootstrapTests {
                 == "/bin/sh -c '\(HerdrHostPath.pathExport); "
                 + "export HERDR_SOCKET_PATH=\"$2\"; export TERM=xterm-256color; "
                 + "export MOSH_SERVER_NETWORK_TMOUT=60; "
-                + "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 "
+                + HostSSHSession.moshLocaleChoice
+                + "exec mosh-server new -c 256 -l LANG=$mosh_lang "
                 + "-- herdr agent attach \"$1\" --takeover' mosh 'w1:p1' "
                 + "'/home/user/.herdr/herdr.sock'")
         #expect(try command(bindsToPeer: true) == Self.boundToPeer(unbound))
@@ -214,7 +286,8 @@ struct MoshBootstrapTests {
             unbound
                 == "/bin/sh -c '\(HerdrHostPath.pathExport); export TERM=xterm-256color; "
                 + "export MOSH_SERVER_NETWORK_TMOUT=60; "
-                + "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 -- \(attach)' mosh")
+                + HostSSHSession.moshLocaleChoice
+                + "exec mosh-server new -c 256 -l LANG=$mosh_lang -- \(attach)' mosh")
         #expect(bound == Self.boundToPeer(unbound))
     }
 
@@ -275,7 +348,8 @@ struct MoshBootstrapTests {
                 == "/bin/sh -c '\(HerdrHostPath.pathExport); "
                 + "export HERDR_SOCKET_PATH=\"$2\"; export TERM=xterm-256color; "
                 + "export MOSH_SERVER_NETWORK_TMOUT=60; "
-                + "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 "
+                + HostSSHSession.moshLocaleChoice
+                + "exec mosh-server new -c 256 -l LANG=$mosh_lang "
                 + "-- echo MOSH_HANDSHAKE_OK' mosh 'mosh-probe' '/home/user/.herdr/herdr.sock'")
         #expect(bound == Self.boundToPeer(unbound))
     }

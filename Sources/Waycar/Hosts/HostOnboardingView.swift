@@ -116,7 +116,7 @@ struct HostOnboardingView: View {
             }
         }
         .sheet(isPresented: $isEditing) {
-            HostFormView(store: catalog, editing: host)
+            HostFormView(store: catalog, editing: host, console: console)
         }
         .alert(
             "Trust this Host?",
@@ -350,35 +350,7 @@ struct HostOnboardingView: View {
 
             backendPreferencesSection
 
-            Section {
-                if let liveMoshState {
-                    HStack {
-                        Text("Current Connection")
-                        Spacer()
-                        MoshTransportBadge(state: liveMoshState)
-                    }
-                    if let reprobeLiveMosh {
-                        Button(action: reprobeLiveMosh) {
-                            Label("Retest and Upgrade Sessions", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(liveMoshState == .testing)
-                    }
-                }
-                moshSupportRow
-                Button {
-                    Task { await store.runMoshSupportCheck() }
-                } label: {
-                    Label("Test Mosh Support", systemImage: "bolt.horizontal")
-                }
-                .disabled(store.moshSupport == .testing)
-            } header: {
-                Text("Mosh")
-            } footer: {
-                Text(
-                    "Runs a real mosh handshake against this Host. Agent sessions "
-                        + "ride mosh when it passes, and fall back to SSH whenever "
-                        + "mosh fails.")
-            }
+            moshSection
 
             if let aiUsage {
                 AIUsageHostSettingsSection(store: aiUsage, hostID: store.host.id)
@@ -782,13 +754,71 @@ struct HostOnboardingView: View {
         }
     }
 
+    /// While the Console holds a live connection: its transport, why it is
+    /// SSH when it is, and the test that retests that connection (moving its
+    /// sessions to mosh on a pass). Otherwise this page's own handshake test
+    /// over a connection of its own, whose answer the Console adopts.
+    private var moshSection: some View {
+        Section {
+            if let liveMoshState {
+                HStack {
+                    Text("Current Connection")
+                    Spacer()
+                    MoshTransportBadge(state: liveMoshState)
+                }
+                if isLiveConnected, let explanation = MoshExplanation(state: liveMoshState) {
+                    MoshExplanationRow(explanation: explanation)
+                }
+            }
+            if !isLiveConnected {
+                moshSupportRow
+            }
+            Button(action: testMosh) {
+                Label("Test Mosh Support", systemImage: "bolt.horizontal")
+            }
+            .disabled(
+                isLiveConnected
+                    ? liveMoshState == .testing || liveMoshState == .unavailable(.unsupported)
+                    : store.moshSupport == .testing)
+        } header: {
+            Text("Mosh")
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(
+                    "Runs a real mosh handshake against this Host. Agent sessions use mosh "
+                        + "when it passes, and SSH when it doesn't.")
+                HelpLink(.moshNotConnecting)
+            }
+        }
+    }
+
+    /// The Console's connection is up, so its retest answers for it.
+    private var isLiveConnected: Bool {
+        liveMoshState != nil && reprobeLiveMosh != nil && connectionStatus == .connected
+    }
+
+    /// One test, whichever connection runs it: the Console's retest on its
+    /// live connection, or this page's own, whose answer the Console adopts
+    /// so the badge, the reason and the sessions agree with it.
+    private func testMosh() {
+        if isLiveConnected, let reprobeLiveMosh {
+            reprobeLiveMosh()
+            return
+        }
+        let network = console?.moshTestNetwork
+        Task {
+            guard let result = await store.runMoshSupportCheck() else { return }
+            await console?.adoptMoshTest(result, for: host, startedOn: network)
+        }
+    }
+
     /// Tap-to-test row for the mosh handshake proof on this Host.
     @ViewBuilder
     private var moshSupportRow: some View {
         switch store.moshSupport {
         case .idle:
             Label(
-                "Not tested — sessions use SSH until mosh passes the handshake",
+                "Not tested yet. Sessions use SSH until mosh passes.",
                 systemImage: "circle.dashed")
                 .foregroundStyle(.secondary)
         case .testing:
@@ -797,15 +827,22 @@ struct HostOnboardingView: View {
                 Text("Running mosh handshake…")
             }
         case .available:
-            Label("Mosh supported — agent sessions ride mosh UDP", systemImage: "checkmark.circle.fill")
+            Label("Mosh works on this Host. Agent sessions use it.", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .unavailable(let reason):
+        case .unavailable(let reason, let detail):
             VStack(alignment: .leading, spacing: 4) {
-                Label(
-                    "Mosh handshake failed — sessions will use SSH",
-                    systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                Text(reason)
+                MoshExplanationRow(explanation: MoshExplanation(reason))
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .couldNotTest(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Couldn't run the mosh test.", systemImage: "minus.circle")
+                    .foregroundStyle(.secondary)
+                Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

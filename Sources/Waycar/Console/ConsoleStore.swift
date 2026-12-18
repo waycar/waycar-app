@@ -1971,8 +1971,11 @@ final class ConsoleStore {
 
     /// Core has no mosh attach; its placeholder probe must not poison the
     /// Host/network-wide availability shared by TUI and tmux attaches.
+    /// The Backends whose Agent attaches can ride mosh.
+    static let moshBackends: [HostBackend] = [.herdr, .tmux, .zellij]
+
     func moshProjection(on hostID: Host.ID) -> HostConsoleProjection? {
-        let candidates = [HostBackend.herdr, .tmux, .zellij].compactMap {
+        let candidates = Self.moshBackends.compactMap {
             projection(on: hostID, backend: $0)
         }
         return candidates.first { $0.status == .connected } ?? candidates.first

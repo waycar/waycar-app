@@ -23,14 +23,14 @@ SSH is one TCP connection tied to your phone's network address. Move from Wi-Fi 
 1. Install `mosh-server` on the Host. See [mosh.org](https://mosh.org) for packages.
 2. Make sure UDP traffic can reach the Host.
 
-That's all. Waycar starts mosh over its SSH connection, so there's nothing else to configure. Missing either one? Waycar stays on SSH.
+That's all. Waycar starts mosh over its SSH connection with a UTF-8 locale the Host has (`en_US.UTF-8`, or `C.UTF-8` on most minimal Linux and Docker images), so there's nothing else to configure. Missing either one? Waycar stays on SSH, and the Host's page says why.
 
 ## Test mosh
 
 1. Tap **Hosts**, then tap the Host.
 2. Under **Mosh**, tap **Test Mosh Support**.
 
-Waycar runs a real mosh handshake against the Host. A pass reads **Mosh supported**, and agent sessions ride mosh from then on. A failure reads **Mosh handshake failed** and sessions use SSH. While a Host is connected over SSH, **Retest and Upgrade Sessions** tests mosh again on the live connection.
+Waycar runs a real mosh handshake against the Host. On a pass, **Current Connection** reads **MOSH**, open agent terminals move over to mosh, and new ones ride it from the start. On a failure it reads **SSH**, with the reason and how to fix it, such as **Mosh isn't installed on this Host.** See [mosh isn't connecting](/help/mosh-not-connecting) for each reason.
 
 When you edit a Host, **Test Mosh on this Host** runs a check with the details in the form. It only works once Waycar already trusts the Host's key, so for a Host you just typed in, save it, trust its key on its page, and use **Test Mosh Support** instead. A failed test doesn't stop you from saving.
 
@@ -40,7 +40,7 @@ A **MOSH** or **SSH** badge sits beside the Host's name in the Host menu, on its
 
 ## Good to know
 
-- Waycar remembers, per Host and per network, whether mosh gets through. An agent you open later rides mosh from its first attach, and a network that blocks UDP goes straight to SSH.
+- Waycar remembers, per Host and per network, whether mosh gets through. An agent you open later rides mosh from its first attach, and a network that blocks UDP goes straight to SSH. When mosh wasn't installed or couldn't start, Waycar checks again each time it connects, so a fix on the Host takes effect without a tap.
 - If a mosh session ends, the toolbar's connection icon can offer **Use SSH Instead**. That choice lasts across network changes.
 - Typed characters appear once the Host echoes them. Waycar doesn't guess ahead the way the desktop mosh client can.
 - Your phone gets mosh's redraw of the current screen, not the agent's raw output.

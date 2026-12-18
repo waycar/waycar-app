@@ -456,7 +456,7 @@ actor FakeHostSSHServices: HostSSHServices {
 
     // MARK: Unscripted
 
-    func probeMoshServer() async throws -> Bool {
+    func probeMoshServer() async throws -> MoshProbeResult {
         throw Unsupported(operation: "probeMoshServer")
     }
 

@@ -6,7 +6,7 @@ enum HostFormMoshTestResult: Equatable, Sendable {
     case idle
     case testing
     case available
-    case unavailable
+    case unavailable(MoshUnavailableReason)
     case couldNotConnect(String)
 }
 
@@ -15,7 +15,7 @@ enum HostFormMoshTestResult: Equatable, Sendable {
 struct HostFormMoshTestMachine: StateMachine {
     enum Outcome: Equatable, Sendable {
         case available
-        case unavailable
+        case unavailable(MoshUnavailableReason)
         case couldNotConnect(String)
     }
 
@@ -60,7 +60,7 @@ struct HostFormMoshTestMachine: StateMachine {
         case .idle: .idle
         case .detecting, .connecting, .probing: .testing
         case .finished(_, .available): .available
-        case .finished(_, .unavailable): .unavailable
+        case .finished(_, .unavailable(let reason)): .unavailable(reason)
         case .finished(_, .couldNotConnect(let reason)): .couldNotConnect(reason)
         }
     }
@@ -135,41 +135,51 @@ final class HostFormMoshTestStore {
         _ = machine.handle(.draftChanged(HostFormMoshTestMachine.Target(draft)))
     }
 
-    func test(draft: HostDraft, editing: Host?) async {
-        guard editing?.isEnabled != false else { return }
+    /// Runs the test for `draft`. Returns the probe's answer when it got
+    /// one: it belongs to the draft's connection details, whatever the form
+    /// holds by then.
+    @discardableResult
+    func test(draft: HostDraft, editing: Host?) async -> MoshProbeResult? {
+        guard editing?.isEnabled != false else { return nil }
         draftChanged(draft)
+        var answer: MoshProbeResult?
         for effect in machine.handle(.test(HostFormMoshTestMachine.Target(draft))) {
             switch effect {
-            case .detect(let token): await test(token: token, draft: draft, editing: editing)
+            case .detect(let token): answer = await test(token: token, draft: draft, editing: editing)
             case .connect, .probe: break // Emitted by the matching completion below.
             }
         }
+        return answer
     }
 
-    private func test(token: UInt64, draft: HostDraft, editing: Host?) async {
+    private func test(token: UInt64, draft: HostDraft, editing: Host?) async -> MoshProbeResult? {
         defer { _ = machine.handle(.ended(token)) }
         guard let host = draft.makeHost() else {
             complete(token, .couldNotConnect("The Host details above are incomplete."))
-            return
+            return nil
         }
         if draft.authMethod == .password, draft.password.isEmpty, editing == nil {
             complete(token, .couldNotConnect(
                 "Enter the password above first — it is not stored until the Host is saved."))
-            return
+            return nil
         }
         do {
             let resolved = try credentials.credentials(for: host)
             let policy = HostKeyPolicy(knownHosts: knownHosts) { _ in false }
             let settings = SSHTransportSettings(host: host, credentials: resolved, hostKeyPolicy: policy)
             let presence = try await connector.detectBackends(settings: settings)
-            guard machine.handle(.detected(token)) == [.connect(token)] else { return }
+            guard machine.handle(.detected(token)) == [.connect(token)] else { return nil }
             let transport = try await connector.connect(
                 settings: settings, backend: HostOnboardingStore.primaryBackend(for: presence))
             defer { Task { try? await transport.close() } }
-            guard machine.handle(.connected(token)) == [.probe(token)] else { return }
+            guard machine.handle(.connected(token)) == [.probe(token)] else { return nil }
             do {
-                let available = try await transport.probeMoshServer()
-                complete(token, available ? .available : .unavailable)
+                let result = try await transport.probeMoshServer()
+                switch result {
+                case .available: complete(token, .available)
+                case .unavailable(let reason, _): complete(token, .unavailable(reason))
+                }
+                return result
             } catch {
                 complete(token, .couldNotConnect("The mosh probe could not run."))
             }
@@ -180,6 +190,7 @@ final class HostFormMoshTestStore {
             complete(token, .couldNotConnect(
                 (error as? TransportError)?.presentation.summary ?? String(describing: error)))
         }
+        return nil
     }
 
     private func complete(_ token: UInt64, _ result: HostFormMoshTestMachine.Outcome) {

@@ -651,6 +651,68 @@ struct MoshAvailabilityPerNetworkTests {
         await flow.tearDown()
     }
 
+    /// Why mosh did not work is remembered with the outcome, so after a
+    /// relaunch the Host says why it is on SSH at once. A remembered no that
+    /// the Host can fix is checked again on the next connection: once mosh
+    /// works there, the Host moves to mosh without a tap.
+    @Test func aRememberedNoIsCheckedAgainOnTheNextConnection() async throws {
+        let availability = MoshAvailabilityStore()
+        let host = Host.fixture()
+        let probed = ScriptedTransport(snapshot: oneAgent)
+        await probed.setMoshProbeResult(.unavailable(.noUTF8Locale))
+        let first = MoshFlowFixture(host: host, transports: [probed], availability: availability)
+        first.path.read(ScriptedNetworkPathSource.home)
+        try await first.start()
+        try await pollUntil("the probe's reason should land") {
+            first.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale)
+        }
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await first.console.suspend()
+
+        // The user fixes the Host; the next launch checks again.
+        let fixed = ScriptedTransport(snapshot: oneAgent)
+        await fixed.setMoshProbeResult(.available)
+        let recheck = ScriptedTransportCallGate()
+        await fixed.gateNextMoshProbe(on: recheck)
+        let relaunched = MoshFlowFixture(host: host, transports: [fixed], availability: availability)
+        relaunched.path.read(ScriptedNetworkPathSource.home)
+        try await relaunched.start()
+        await recheck.waitForEntry()
+        #expect(relaunched.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale))
+        #expect(!relaunched.console.moshAvailability(for: host.id, generation: 0))
+        await recheck.open()
+        try await pollUntil("the check should find mosh") {
+            relaunched.console.moshCapsuleState(for: host.id) == .available
+        }
+        #expect(availability.outcome(for: host, network: homeNetwork) == .available)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await fixed.moshProbeCount == 1, "one check per connection")
+        await relaunched.tearDown()
+    }
+
+    /// A Host page or Host form test is remembered like the Console's own
+    /// probe, but only for the network it began on.
+    @Test func aHostTestIsRememberedForTheNetworkItRanOn() async throws {
+        let availability = MoshAvailabilityStore()
+        let host = Host.fixture()
+        // The Host stays offline, so no probe of the Console's own answers.
+        let connect = ScriptedTransportCallGate()
+        let flow = MoshFlowFixture(
+            host: host, transports: [ScriptedTransport(snapshot: oneAgent)], gating: [1: connect],
+            availability: availability)
+        flow.path.read(ScriptedNetworkPathSource.home)
+        flow.console.setHosts([host])
+        await flow.console.resume()
+        await flow.console.adoptMoshTest(
+            .unavailable(.noUTF8Locale), for: host, startedOn: flow.console.moshTestNetwork)
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await flow.console.adoptMoshTest(.available, for: host, startedOn: cafeNetwork)
+        #expect(availability.outcome(for: host, network: cafeNetwork) == nil, "begun on another network")
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await flow.tearDown()
+        await connect.open()
+    }
+
     /// With nothing remembered, the probe waits for the connection's first
     /// snapshot.
     @Test func theProbeWaitsForTheFirstSnapshot() async throws {
@@ -1061,10 +1123,13 @@ struct MoshFastPathEdgeTests {
         let generation = flow.console.hostConnectionGenerations[flow.host.id] ?? 0
         #expect(availability.outcome(for: flow.host, network: homeNetwork) == .available)
         #expect(!flow.console.moshAvailability(for: flow.host.id, generation: generation))
-        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable)
+        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable(nil))
 
         flow.console.recordMoshOutcome(.unavailable, for: flow.host.id, on: flow.fastPath.currentNetwork)
         #expect(flow.console.moshProbe(for: flow.host.id)?.available == false)
+        // A fresh server's silence means UDP does not get through.
+        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable(.udpBlocked))
+        #expect(availability.unavailableReason(for: flow.host, network: homeNetwork) == .udpBlocked)
         await flow.tearDown()
     }
 
@@ -1254,7 +1319,7 @@ struct MoshStallRecoveryTests {
 ///
 /// The fixture (`scripts/run-ci-ios-tests.sh`) serves a one-Agent herdr
 /// (`fake-herdr-streamlocal.py --static-agent`) behind the direct fixture
-/// sshd, and links the machine's `mosh-server` into the fixture PATH. The
+/// sshd, and wraps the machine's `mosh-server` in the fixture PATH. The
 /// Agent's attach command is the fixture's `fake-attach`, which prints
 /// `TTY-OK` and its arguments: read back through mosh, that proves the
 /// session reached the pane. Until this suite, no test checked the
@@ -1275,7 +1340,7 @@ struct MoshAttachE2ETests {
         let fixture = try #require(MoshAttachE2EEnvironment.current)
         let transport = try await WaycarSSHTransport.connect(settings: fixture.settings())
         do {
-            #expect(try await transport.probeMoshServer())
+            #expect(try await transport.probeMoshServer() == .available)
             let bootstrap = try await transport.runMoshBootstrap(
                 TerminalAttachRequest(
                     target: .agentPane(fixture.paneID), takeover: true, cols: 80, rows: 24))
@@ -1311,6 +1376,31 @@ struct MoshAttachE2ETests {
         do {
             try await console.start()
             try await waitUntil("the probe should prove mosh") {
+                console.store.moshProbe(for: console.host.id)?.available == true
+            }
+
+            let entry = try console.openAgent()
+            try await waitUntil("the Agent's terminal should go live") {
+                entry.attach.terminalStatus == .live
+            }
+            #expect(entry.attach.lastSessionFlavor == .mosh, "the attach rode SSH")
+            #expect(entry.attach.terminalRunsLiveMosh)
+            #expect(console.fastPath.sessions.count == 1, "one mosh session runs")
+        } catch {
+            await console.end()
+            throw error
+        }
+        await console.end()
+    }
+
+    @MainActor
+    @Test("on a Host whose only UTF-8 locale is C.UTF-8 an Agent attach rides mosh")
+    func cUTF8OnlyHostAttachesOverMosh() async throws {
+        let fixture = try #require(MoshAttachE2EEnvironment.current)
+        let console = MoshAttachConsole(fixture, port: fixture.cUTF8Port)
+        do {
+            try await console.start()
+            try await waitUntil("the C.UTF-8-only Host's probe should prove mosh") {
                 console.store.moshProbe(for: console.host.id)?.available == true
             }
 

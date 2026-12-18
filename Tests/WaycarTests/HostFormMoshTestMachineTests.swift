@@ -20,7 +20,7 @@ struct HostFormMoshTestMachineTests {
         #expect(machine.result == .available)
         #expect(machine.handle(.ended(1)).isEmpty)
         #expect(machine.handle(.test(target)) == [.detect(2)])
-        #expect(machine.handle(.completed(1, .unavailable)).isEmpty)
+        #expect(machine.handle(.completed(1, .unavailable(.notInstalled))).isEmpty)
         #expect(machine.state == .detecting(2, target))
     }
 
@@ -47,11 +47,11 @@ struct HostFormMoshTestMachineTests {
 
     @Test func cosmeticEditsKeepResultsButConnectionEditsDoNot() {
         let target = HostFormMoshTestMachine.Target(draft)
-        var machine = HostFormMoshTestMachine().after([.test(target), .completed(1, .unavailable)])
+        var machine = HostFormMoshTestMachine().after([.test(target), .completed(1, .unavailable(.notInstalled))])
         var edited = draft
         edited.name = "Renamed"
         _ = machine.handle(.draftChanged(.init(edited)))
-        #expect(machine.result == .unavailable)
+        #expect(machine.result == .unavailable(.notInstalled))
         edited.jumpAddress = "jump.example"
         _ = machine.handle(.draftChanged(.init(edited)))
         #expect(machine.result == .idle)

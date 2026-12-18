@@ -16,8 +16,12 @@ enum MoshSupportState: Equatable, Sendable {
     case idle
     case testing
     case available
-    /// Carries the concrete failure reason so the row can show it.
-    case unavailable(String)
+    /// mosh cannot carry this Host's sessions: why, and what mosh-server or
+    /// the client said, when that adds anything.
+    case unavailable(MoshUnavailableReason, detail: String?)
+    /// The test itself could not run (credentials, the connection, an
+    /// interruption), so it says nothing about mosh.
+    case couldNotTest(String)
 }
 
 @MainActor
@@ -526,46 +530,54 @@ final class HostOnboardingStore {
 
     /// Tap-to-test on the Host detail page: connects with this Host's
     /// credentials and runs the REAL mosh handshake proof (bootstrap +
-    /// live UDP session attempt), not just a binary-presence check.
-    func runMoshSupportCheck() async {
-        guard isHostEnabled, moshSupport != .testing else { return }
+    /// live UDP session attempt), not just a binary-presence check. Returns
+    /// the probe's answer when this call got one, for the Console to adopt
+    /// (`ConsoleStore.adoptMoshTest`).
+    @discardableResult
+    func runMoshSupportCheck() async -> MoshProbeResult? {
+        guard isHostEnabled, moshSupport != .testing else { return nil }
+        var answer: MoshProbeResult?
         for effect in moshTest.handle(.test) {
             switch effect {
-            case .connect(let token): await runMoshSupportCheck(token: token)
+            case .connect(let token): answer = await runMoshSupportCheck(token: token)
             case .probe: break // Emitted only after connecting.
             }
         }
+        return answer
     }
 
-    private func runMoshSupportCheck(token: UInt64) async {
+    private func runMoshSupportCheck(token: UInt64) async -> MoshProbeResult? {
         defer { _ = moshTest.handle(.ended(token)) }
         let resolved: SSHCredentials
         do {
             resolved = try credentials.credentials(for: host)
         } catch {
-            _ = moshTest.handle(.completed(token, .unavailable("The Host probe could not run.")))
-            return
+            _ = moshTest.handle(.completed(token, .couldNotTest("The Host probe could not run.")))
+            return nil
         }
         let settings = transportSettings(with: resolved)
         do {
             let transport = try await connector.connect(settings: settings)
             defer { Task { try? await transport.close() } }
-            guard moshTest.handle(.connected(token)) == [.probe(token)] else { return }
-            let available = try await transport.probeMoshServer()
-            _ = moshTest.handle(.completed(token, available
-                ? .available
-                : .unavailable(
-                    "The Host has mosh-server but the UDP handshake did not "
-                        + "complete — sessions will use SSH.")))
+            guard moshTest.handle(.connected(token)) == [.probe(token)] else { return nil }
+            let result = try await transport.probeMoshServer()
+            switch result {
+            case .available:
+                _ = moshTest.handle(.completed(token, .available))
+            case .unavailable(let reason, let detail):
+                _ = moshTest.handle(.completed(token, .unavailable(reason, detail: detail)))
+            }
+            // A test turned off with its Host meanwhile says nothing.
+            return moshSupport == .testing ? nil : result
         } catch let error as TransportError {
-            _ = moshTest.handle(.completed(token, .unavailable(Self.moshFailureDetail(error))))
+            _ = moshTest.handle(.completed(token, .couldNotTest(Self.moshFailureDetail(error))))
         } catch {
-            _ = moshTest.handle(.completed(token, .unavailable("The mosh probe could not run. (\(error))")))
+            _ = moshTest.handle(.completed(token, .couldNotTest("The mosh probe could not run. (\(error))")))
         }
+        return nil
     }
 
-    /// Renders a probe failure for the Host detail row: mosh session
-    /// failures carry the library's own output tail (the concrete reason).
+    /// Renders a probe that could not finish for the Host detail row.
     nonisolated static func moshFailureDetail(_ error: TransportError) -> String {
         switch error {
         case .moshSessionFailed(let detail):

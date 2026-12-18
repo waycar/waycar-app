@@ -13,7 +13,7 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, connectGate: gate)
         let store = makeStore(connector: connector)
-        let test = Task { await store.runMoshSupportCheck() }
+        let test = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached connect gate") { await gate.entryCount > 0 }
         #expect(store.moshSupport == .testing)
         await store.runMoshSupportCheck()
@@ -23,6 +23,21 @@ struct HostOnboardingLifecycleTests {
         #expect(store.moshSupport == .available)
         #expect(await transport.moshProbeCount == 1)
         try await waitUntil("probe transport closed") { await transport.isClosed }
+    }
+
+    /// A Host without mosh-server reads as not installed. The page used to
+    /// call every no a failed UDP handshake, which sent people to their
+    /// firewall when mosh was simply missing.
+    @Test func moshTestSaysWhyMoshIsUnavailable() async throws {
+        let transport = ScriptedTransport()
+        await transport.setMoshProbeResult(.unavailable(.notInstalled))
+        let store = makeStore(connector: HostProbeConnector(transport: transport))
+        #expect(await store.runMoshSupportCheck() == .unavailable(.notInstalled), "the Console adopts it")
+        #expect(store.moshSupport == .unavailable(.notInstalled, detail: nil))
+
+        await transport.setMoshProbeFailure(TransportError.timedOut)
+        #expect(await store.runMoshSupportCheck() == nil, "no answer to adopt")
+        #expect(store.moshSupport == .couldNotTest("The mosh handshake timed out."))
     }
 
     @Test func hooksFailureClearsBusyAndKeepsThePreviousReport() async throws {
@@ -110,14 +125,14 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         let connector = HostProbeConnector(transport: transport, connectGate: gate)
         let store = makeStore(connector: connector)
-        let run = Task { await store.runMoshSupportCheck() }
+        let run = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached connect gate") { await gate.entryCount > 0 }
         store.setHostEnabled(false)
         store.setHostEnabled(true)
         await gate.open()
         await run.value
         #expect(await transport.moshProbeCount == 0)
-        #expect(store.moshSupport == .unavailable("The test was interrupted."))
+        #expect(store.moshSupport == .couldNotTest("The test was interrupted."))
         try await waitUntil("invalidated mosh transport closed") { await transport.isClosed }
     }
 
@@ -127,12 +142,12 @@ struct HostOnboardingLifecycleTests {
         let gate = ScriptedTransportCallGate()
         await transport.gateNextMoshProbe(on: gate)
         let store = makeStore(connector: HostProbeConnector(transport: transport))
-        let run = Task { await store.runMoshSupportCheck() }
+        let run = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("mosh test reached proof gate") { await gate.entryCount > 0 }
         store.setHostEnabled(false)
         await gate.open()
         await run.value
-        #expect(store.moshSupport == .unavailable("The test was interrupted."))
+        #expect(store.moshSupport == .couldNotTest("The test was interrupted."))
         try await waitUntil("late proof transport closed") { await transport.isClosed }
     }
 
@@ -339,7 +354,7 @@ struct HostOnboardingLifecycleTests {
         let (store, _, replacement) = await mismatchedHost(pins, host: host, jumpKeyBlob: jumpBlob)
         #expect(store.pendingHostKeyReplacement == replacement)
         await pins.forget(host: "jump.example", port: 2222)
-        let mosh = Task { await store.runMoshSupportCheck() }
+        let mosh = Task { _ = await store.runMoshSupportCheck() }
         try await waitUntil("the Jump Host question should be up") { store.pendingFingerprint != nil }
         let question = try #require(store.pendingFingerprint)
         #expect(question.host == "jump.example")

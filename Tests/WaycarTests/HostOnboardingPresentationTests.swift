@@ -291,6 +291,37 @@ struct HostOnboardingRuntimeStartPresentationTests {
 }
 
 
+/// Why a Host is on SSH, in the Host page's words: every reason has a line
+/// and a fix, and MOSH or a retest in flight needs none.
+@Suite("Host page mosh explanation")
+struct MoshExplanationTests {
+    @Test func everyReasonSaysWhatIsWrongAndHowToFixIt() {
+        var titles = Set<String>()
+        for reason in MoshUnavailableReason.allCases {
+            let explanation = MoshExplanation(reason)
+            titles.insert(explanation.title)
+            #expect(!explanation.fix.isEmpty, "\(reason) has no fix")
+            for text in [explanation.title, explanation.fix] {
+                #expect(!text.contains("—") && !text.contains("–"), "no dashes: \(text)")
+            }
+        }
+        #expect(titles.count == MoshUnavailableReason.allCases.count, "each reason reads differently")
+        #expect(MoshExplanation(.notInstalled).fix.contains("`sudo apt install mosh`"))
+        #expect(MoshExplanation(.udpBlocked).fix.contains("60000 to 61000"))
+        #expect(MoshExplanation(.notInstalled).tone == .problem)
+        #expect(MoshExplanation(.unsupported).tone == .note)
+    }
+
+    @Test func theCapsuleStateNamesWhySessionsUseSSH() {
+        #expect(MoshExplanation(state: .available) == nil)
+        #expect(MoshExplanation(state: .testing) == nil)
+        #expect(MoshExplanation(state: .unavailable(.noUTF8Locale)) == MoshExplanation(.noUTF8Locale))
+        #expect(MoshExplanation(state: .untested)?.title == "Mosh hasn't been tested on this network yet.")
+        #expect(MoshExplanation(state: .userChoseSSH)?.title == "You chose SSH for this Host.")
+        #expect(MoshExplanation(state: .unavailable(nil))?.title == "Mosh didn't work on this connection.")
+    }
+}
+
 /// The real Host page, including the first-connect fingerprint decision.
 /// Reconnect must animate only while the Console says a request is in flight.
 @MainActor

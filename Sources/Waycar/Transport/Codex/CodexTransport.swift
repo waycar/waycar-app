@@ -631,7 +631,7 @@ actor CodexTransport: Transport {
     func renameAgent(_ params: AgentRenameParams) async throws { throw unsupported }
     func renameWorkspace(_ params: WorkspaceRenameParams) async throws { throw unsupported }
     func attachTerminal(_ request: TerminalAttachRequest) async throws -> TerminalAttachSession { throw unsupported }
-    func probeMoshServer() async throws -> Bool { false }
+    func probeMoshServer() async throws -> MoshProbeResult { .unavailable(.unsupported) }
     func runMoshBootstrap(_ request: TerminalAttachRequest) async throws -> MoshBootstrap { throw unsupported }
 }
 

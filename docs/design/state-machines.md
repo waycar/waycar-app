@@ -2187,11 +2187,14 @@ stateDiagram-v2
 - **File:** `Sources/Waycar/Hosts/HostMoshTestMachine.swift`
 - **Owner:** `HostOnboardingStore` connects, runs the real handshake proof
   only for the current tap and closes the private transport.
-- **States:** `idle`, `connecting`, `probing`, `finished(result)`, `invalidated`.
+- **States:** `idle`, `connecting`, `probing`, `finished(result)`, `invalidated`;
+  a result is `available`, `unavailable(reason, detail)` or `couldNotTest`.
 - **Events:** `test`, `connected`, `completed`, `ended`, `disabled`.
 - **Effects:** `connect(token)`, `probe(token)`. Invalidated work cannot probe
   or publish; the existing interruption copy appears when it unwinds.
-  This display result never changes `MoshAvailabilityStore`'s Host/network cache.
+  The machine never touches `MoshAvailabilityStore`; the page hands a
+  finished probe's answer to `ConsoleStore.adoptMoshTest`, which remembers it
+  for the network and retests the live connection when it disagrees.
 - **Tests:** `HostMoshTestMachineTests`, `HostOnboardingLifecycleTests`,
   `HostOnboardingStoreTests` (Swift execution pending integration).
 - **Catalogue:** HOST-04; bug B-15.
@@ -2219,7 +2222,8 @@ stateDiagram-v2
 - **Events:** `test`, `draftChanged`, `detected`, `connected`, `completed`, `ended`.
 - **Effects:** `detect`, `connect`, `probe`; each carries a fresh token.
   An edited connection target drops the result and retires in-flight work;
-  its returned transport still closes. No new UI copy or cache behavior.
+  its returned transport still closes. The form hands a probe's answer for
+  the Host as saved to `ConsoleStore.adoptMoshTest`, as the Host page does.
 - **Tests:** `HostFormMoshTestMachineTests`, `HostFormMoshTestStoreTests`
   (Swift execution pending integration).
 - **Catalogue:** HOST-14; bug B-17.
@@ -5271,13 +5275,16 @@ stateDiagram-v2
   terminals, cancels probes, reconciles every Host, and mirrors the
   outcomes and re-probing Hosts into the tracked `moshStates` and
   `moshReprobingHosts` the capsule renders, only when they change.
-- **States:** per Host four facets: known (`outcome` by generation),
-  invalidated (automatic for a generation, or the user's SSH choice),
-  settled (the generation probed or answered from memory), re-probing (the
-  capsule re-probe's token).
-- **Events:** `invalidate`, `recordOutcome`, `reprobe`,
-  `reconcile(remembered, canProbe)`, `connectProbeFinished(available?,
-  cancelled)`, `reprobeEnded(token, available?)`, `networkChanged(hasPath)`,
+- **States:** per Host four facets: known (`outcome` by generation, with
+  why mosh is unavailable when known), invalidated (automatic for a
+  generation, or the user's SSH choice), settled (the generation probed or
+  answered from memory; a remembered no other than UDP blocked answers at
+  once but leaves the generation to its connect probe, so a fixed Host is
+  checked again), re-probing (the capsule re-probe's token).
+- **Events:** `invalidate`, `recordOutcome(reason)`, `reprobe`,
+  `reconcile(remembered, canProbe, rememberedReason)`,
+  `connectProbeFinished(available?, cancelled, reason)`,
+  `reprobeEnded(token, available?, reason)`, `networkChanged(hasPath)`,
   `hostChanged(keepsTarget)`, `primaryProjectionEnded`.
 - **Effects:** `startProbe(connect | reprobe(token))`,
   `upgrade(connectingOnly)`, `cancelProbe`, `cancelAllProbes`,

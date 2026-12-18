@@ -285,12 +285,13 @@ protocol Transport: Sendable {
     func attachTerminal(_ request: TerminalAttachRequest) async throws -> TerminalAttachSession
 
     /// Probes whether this Host can serve a mosh (UDP) terminal:
-    /// `mosh-server` must be on the Host's effective PATH. Console-side
-    /// callers run this once per connection generation and cache the
-    /// outcome — including a thrown probe as unavailable — so Attach never
-    /// pays it per session. SSH stays the backbone either way: the probe
-    /// only gates whether the mosh runner may attempt a bootstrap.
-    func probeMoshServer() async throws -> Bool
+    /// `mosh-server` must be on the Host's effective PATH, start, and answer
+    /// over UDP; a no says which of those failed. Console-side callers run
+    /// this once per connection generation and cache the outcome — including
+    /// a thrown probe as unavailable — so Attach never pays it per session.
+    /// SSH stays the backbone either way: the probe only gates whether the
+    /// mosh runner may attempt a bootstrap.
+    func probeMoshServer() async throws -> MoshProbeResult
 
     /// Bootstraps one mosh session for an interactive Attach: runs
     /// `mosh-server new` for the request's target over a PTY-less exec

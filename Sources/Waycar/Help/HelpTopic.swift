@@ -12,6 +12,7 @@ enum HelpTopic: String, CaseIterable, Sendable {
     case agentCardFields = "agent-card-fields"
     case agentFooter = "agent-footer"
     case hostPage = "host-page"
+    case moshNotConnecting = "mosh-not-connecting"
     case addHostManually = "add-host-manually"
     case newAgent = "new-agent"
     case install

@@ -58,6 +58,66 @@ private struct ConsoleMoshProbeTests {
         store.setHosts([])
     }
 
+    /// The probe's reason reaches the capsule, so the Host page can say why
+    /// the Host is on SSH; the user's own SSH choice reads as theirs, and a
+    /// retest asks mosh again.
+    @Test func theCapsuleSaysWhyTheHostIsOnSSH() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(snapshot: .fixture())
+        await transport.setMoshProbeResult(.unavailable(.noUTF8Locale))
+        let store = makeStore(transports: [host.id: transport])
+
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the probe's reason should land") {
+            store.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale)
+        }
+        store.invalidateMosh(for: host.id, cause: .userChoseSSH)
+        #expect(store.moshCapsuleState(for: host.id) == .userChoseSSH)
+
+        await transport.setMoshProbeResult(.unavailable(.udpBlocked))
+        await store.forceMoshReprobe(for: host.id)
+        try await waitUntil("the retest's reason should land") {
+            store.moshCapsuleState(for: host.id) == .unavailable(.udpBlocked)
+        }
+
+        store.setHosts([])
+    }
+
+    /// A Host page or Host form test that finds mosh moves the Host to
+    /// mosh: the Console adopts its answer and retests over its own
+    /// connection, so the badge never stays on SSH after a test said mosh
+    /// works. An edited address's test, or the answer already shown,
+    /// changes nothing.
+    @Test func aHostTestThatFindsMoshMovesTheHostToMosh() async throws {
+        let host = Host.fixture()
+        let transport = ScriptedTransport(snapshot: .fixture())
+        let store = makeStore(transports: [host.id: transport])
+
+        store.setHosts([host])
+        await store.resume()
+        try await waitUntil("the connect-time probe should find no mosh-server") {
+            store.moshCapsuleState(for: host.id) == .unavailable(.notInstalled)
+        }
+        // The user installs mosh and tests from the Host's page.
+        await transport.setMoshProbeResult(.available)
+        await store.adoptMoshTest(.available, for: host, startedOn: store.moshTestNetwork)
+        try await waitUntil("the Console's own retest should prove mosh") {
+            store.moshCapsuleState(for: host.id) == .available
+        }
+        #expect(await transport.moshProbeCount == 2)
+
+        var edited = host
+        edited.address = "elsewhere.example"
+        await store.adoptMoshTest(.unavailable(.notInstalled), for: edited, startedOn: store.moshTestNetwork)
+        await store.adoptMoshTest(.available, for: host, startedOn: store.moshTestNetwork)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.moshCapsuleState(for: host.id) == .available)
+        #expect(await transport.moshProbeCount == 2)
+
+        store.setHosts([])
+    }
+
     @Test func aFailedProbeCachesUnavailable() async throws {
         let host = Host.fixture()
         let transport = ScriptedTransport(snapshot: .fixture())
@@ -149,7 +209,7 @@ private struct ConsoleMoshProbeTests {
 
         let generation = store.hostConnectionGenerations[host.id]
         store.invalidateMosh(for: host.id, cause: .automaticFallback)
-        #expect(store.moshCapsuleState(for: host.id) == .unavailable)
+        #expect(store.moshCapsuleState(for: host.id) == .unavailable(nil))
         await store.forceMoshReprobe(for: host.id)
         try await waitUntil("the live SSH session should have restarted for mosh") {
             await transport.attachRequests.count == 2
@@ -190,7 +250,7 @@ private struct ConsoleMoshProbeTests {
         try await waitUntil("the re-probe should finish") {
             store.moshCapsuleState(for: host.id) != .testing
         }
-        #expect(store.moshCapsuleState(for: host.id) == .unavailable)
+        #expect(store.moshCapsuleState(for: host.id) == .unavailable(nil))
         #expect(await transport.moshProbeCount == 2)
         store.setHosts([])
     }
@@ -212,7 +272,7 @@ private struct ConsoleMoshProbeTests {
             TransportError.channelFailed(detail: "probe failed"))
         await store.forceMoshReprobe(for: host.id)
         try await waitUntil("the failed re-probe should land as unavailable") {
-            store.moshCapsuleState(for: host.id) == .unavailable
+            store.moshCapsuleState(for: host.id) == .unavailable(nil)
         }
         #expect(await transport.attachRequests.count == 1)
         #expect(store.moshProbe(for: host.id)?.available == false)
@@ -247,7 +307,7 @@ private struct ConsoleMoshProbeTests {
         }
         await gate.open()
         try await waitUntil("the re-probe outcome should land") {
-            store.moshCapsuleState(for: host.id) == .unavailable
+            store.moshCapsuleState(for: host.id) == .unavailable(.notInstalled)
         }
 
         store.setHosts([])
@@ -334,7 +394,7 @@ private struct ConsoleMoshProbeTests {
 
         await current.open()
         try await waitUntil("the second re-probe's answer should land") {
-            store.moshCapsuleState(for: host.id) == .unavailable
+            store.moshCapsuleState(for: host.id) == .unavailable(.notInstalled)
         }
         #expect(await removed.moshProbeCount == 2)
         #expect(await readded.moshProbeCount == 2)

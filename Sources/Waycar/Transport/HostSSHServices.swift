@@ -72,7 +72,7 @@ protocol HostSSHServices: AnyObject, Sendable {
 
     /// Whether `mosh-server` is on the Host's effective PATH (and its
     /// handshake answers), as `Transport.probeMoshServer` documents.
-    func probeMoshServer() async throws -> Bool
+    func probeMoshServer() async throws -> MoshProbeResult
 
     /// Runs one PTY-less `mosh-server new` exec whose wrapped command is
     /// `attachCommand` (a shell command string run by mosh-server's PTY),

@@ -1076,16 +1076,21 @@ final actor ScriptedTransport: Transport {
 
     // MARK: mosh scripting
 
-    /// Scripts the mosh availability probe: `available` answers plainly,
-    /// `failure` throws (cached as unavailable by the Console). Unset
-    /// probes answer false, like a Host without mosh-server.
-    private var moshProbeAvailable = false
+    /// Scripts the mosh availability probe: `result` answers plainly,
+    /// `failure` throws (this connection's unavailable, not remembered).
+    /// Unset probes answer like a Host without mosh-server.
+    private var moshProbeResult: MoshProbeResult = .unavailable(.notInstalled)
     private var moshProbeFailure: (any Error)?
     private var nextMoshProbeGate: ScriptedTransportCallGate?
     private(set) var moshProbeCount = 0
 
+    /// `false` answers like a Host without mosh-server.
     func setMoshProbeAvailable(_ available: Bool) {
-        moshProbeAvailable = available
+        setMoshProbeResult(available ? .available : .unavailable(.notInstalled))
+    }
+
+    func setMoshProbeResult(_ result: MoshProbeResult) {
+        moshProbeResult = result
         moshProbeFailure = nil
     }
 
@@ -1099,7 +1104,7 @@ final actor ScriptedTransport: Transport {
         nextMoshProbeGate = gate
     }
 
-    func probeMoshServer() async throws -> Bool {
+    func probeMoshServer() async throws -> MoshProbeResult {
         moshProbeCount += 1
         let gate = nextMoshProbeGate
         nextMoshProbeGate = nil
@@ -1107,7 +1112,7 @@ final actor ScriptedTransport: Transport {
             await gate.waitUntilOpen()
         }
         if let moshProbeFailure { throw moshProbeFailure }
-        return moshProbeAvailable
+        return moshProbeResult
     }
 
     /// Scripts `runMoshBootstrap`: nil (the default) throws, like a Host

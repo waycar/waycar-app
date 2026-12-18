@@ -862,7 +862,7 @@ struct CoreTransportTests {
     func notYetMembersAreUnsupported() async throws {
         let rig = try await Self.open(Self.channel())
         let transport = rig.transport
-        #expect(try await transport.probeMoshServer() == false)
+        #expect(try await transport.probeMoshServer() == .unavailable(.unsupported))
 
         let others: [(String, HerdrAPIError?)] = [
             (
