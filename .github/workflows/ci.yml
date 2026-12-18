@@ -266,12 +266,13 @@ jobs:
 
       # The tmux backend suite needs tmux 3.2 or later and the pinned releases
       # scripts/build-ci-tmux.sh builds from source; both come from Homebrew
-      # here (already installed formulae are left alone).
-      - name: Install tmux and its build dependencies
+      # here (already installed formulae are left alone). MoshAttachE2ETests
+      # attaches through the fixture Host's mosh-server.
+      - name: Install tmux, its build dependencies and mosh
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install tmux pkg-config libevent ncurses utf8proc
+        run: brew install tmux pkg-config libevent ncurses utf8proc mosh
 
       # The builds link the image's Homebrew libraries, so the key names the
       # image too. A plain actions/cache saves only when the whole job passes,

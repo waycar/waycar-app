@@ -1247,3 +1247,99 @@ struct MoshStallRecoveryTests {
         await flow.tearDown()
     }
 }
+
+/// An Agent attach on a Host whose mosh works rides mosh, end to end: real
+/// sshd, the real `mosh-server`, SwiftMosh's UDP client and the Console's
+/// own attach path, the production SSH session factory included.
+///
+/// The fixture (`scripts/run-ci-ios-tests.sh`) serves a one-Agent herdr
+/// (`fake-herdr-streamlocal.py --static-agent`) behind the direct fixture
+/// sshd, and links the machine's `mosh-server` into the fixture PATH. The
+/// Agent's attach command is the fixture's `fake-attach`, which prints
+/// `TTY-OK` and its arguments: read back through mosh, that proves the
+/// session reached the pane. Until this suite, no test checked the
+/// attach's mosh choice against a real Host: the flow tests script the
+/// transport, and the real-server suites stop below the Console.
+@Suite(
+    "Mosh attach e2e",
+    .enabled(
+        if: RealSSHFixture.gate(MoshAttachE2EEnvironment.current != nil),
+        "requires the mosh attach fixture"),
+    .serialized,
+    .timeLimit(.minutes(2)))
+struct MoshAttachE2ETests {
+    /// The Host side alone: the probe proves mosh, and the Agent's bootstrap
+    /// starts a server whose session shows the attach command's output.
+    @Test("the probe passes and an Agent bootstrap reaches its pane over UDP")
+    func probeAndBootstrapReachThePane() async throws {
+        let fixture = try #require(MoshAttachE2EEnvironment.current)
+        let transport = try await WaycarSSHTransport.connect(settings: fixture.settings())
+        do {
+            #expect(try await transport.probeMoshServer())
+            let bootstrap = try await transport.runMoshBootstrap(
+                TerminalAttachRequest(
+                    target: .agentPane(fixture.paneID), takeover: true, cols: 80, rows: 24))
+            #expect(bootstrap.host == fixture.host)
+            let session = MoshAttachSession.make(bootstrap: bootstrap, cols: 80, rows: 24)
+            let marker = "ARGS:\(fixture.paneID) --takeover"
+            let screen: String
+            do {
+                screen = try await Self.read(session, until: marker)
+            } catch {
+                // The shutdown handshake ends the server's attach now, not
+                // after its network timeout.
+                await session.end()
+                throw error
+            }
+            await session.end()
+            #expect(screen.contains(marker), "the attach command never ran on the pane")
+            #expect(screen.contains("TTY-OK"))
+        } catch {
+            try? await transport.close()
+            throw error
+        }
+        try await transport.close()
+    }
+
+    /// The product path: the Console connects the Host, its probe proves
+    /// mosh, and opening the Agent attaches it over mosh, not SSH.
+    @MainActor
+    @Test("an Agent attach on a Host whose mosh probe passed rides mosh")
+    func agentAttachRidesMosh() async throws {
+        let fixture = try #require(MoshAttachE2EEnvironment.current)
+        let console = MoshAttachConsole(fixture)
+        do {
+            try await console.start()
+            try await waitUntil("the probe should prove mosh") {
+                console.store.moshProbe(for: console.host.id)?.available == true
+            }
+
+            let entry = try console.openAgent()
+            try await waitUntil("the Agent's terminal should go live") {
+                entry.attach.terminalStatus == .live
+            }
+            #expect(entry.attach.lastSessionFlavor == .mosh, "the attach rode SSH")
+            #expect(entry.attach.terminalRunsLiveMosh)
+            #expect(console.fastPath.sessions.count == 1, "one mosh session runs")
+        } catch {
+            await console.end()
+            throw error
+        }
+        await console.end()
+    }
+
+    /// Reads `session`'s rendered output until it shows `marker`.
+    private static func read(
+        _ session: TerminalAttachSession, until marker: String
+    ) async throws -> String {
+        try await AsyncDeadline.run(for: .sshdBudget(15)) {
+            var received = Data()
+            for try await bytes in session.output {
+                received.append(bytes)
+                let text = String(decoding: received, as: UTF8.self)
+                if text.contains(marker) { return text }
+            }
+            return String(decoding: received, as: UTF8.self)
+        }
+    }
+}
