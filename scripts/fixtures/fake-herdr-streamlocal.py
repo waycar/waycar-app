@@ -159,8 +159,13 @@ SCREEN_BEHAVIORS = {
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--socket", required=True)
-    parser.add_argument("--stale-socket", action="append", required=True)
+    parser.add_argument("--stale-socket", action="append", default=[])
     parser.add_argument("--count-file", required=True)
+    # A one-Agent herdr for MoshAttachE2ETests: `session.snapshot` and
+    # `agent.list` always show one idle Agent in this pane, and
+    # `events.subscribe` is acknowledged and then held open, as a live herdr
+    # holds it, so a Console stays connected on it.
+    parser.add_argument("--static-agent")
     return parser.parse_args()
 
 
@@ -190,10 +195,17 @@ class _OneShotBarrier:
 
 
 class Server:
-    def __init__(self, socket_path: str, stale_socket_paths: list[str], count_file: str) -> None:
+    def __init__(
+        self,
+        socket_path: str,
+        stale_socket_paths: list[str],
+        count_file: str,
+        static_agent: Optional[str] = None,
+    ) -> None:
         self.socket_path = socket_path
         self.stale_socket_paths = stale_socket_paths
         self.count_file = count_file
+        self.static_agent = static_agent
         self.count = 0
         self.count_lock = threading.Lock()
         self.hang_condition = threading.Condition()
@@ -597,6 +609,14 @@ class Server:
             if isinstance(subscription, dict) and subscription.get("pane_id") is not None
         }
 
+        if self.static_agent is not None:
+            self._send_event_line(
+                connection,
+                {"id": request_id, "result": {"type": "subscription_started"}},
+            )
+            self._hold_until_closed(connection)
+            return
+
         if "fixture:reject" in pane_ids:
             self._send_event_line(
                 connection,
@@ -679,6 +699,8 @@ class Server:
                 return scripted
         if method == "ping" or method == "partial":
             return {"protocol": 17, "version": "fake"}
+        if self.static_agent is not None and method in ("agent.list", "session.snapshot"):
+            return self._static_agent_result(method)
         if method == "agent.list":
             agents = []
             for live, state in self._live_worktree_launches():
@@ -831,6 +853,27 @@ class Server:
         if method == "workspace.rename":
             return {"type": "workspace_info", "workspace": self._workspace()}
         return {"type": "ok"}
+
+    def _static_agent_result(self, method: str) -> object:
+        """`--static-agent`'s one idle Agent, in `static-workspace`'s only
+        tab, for `agent.list` and `session.snapshot`."""
+        pane_id = self.static_agent
+        agent = self._agent(pane_id, "static-workspace", tab_id="static-tab")
+        agent["terminal_id"] = f"terminal-{pane_id}"
+        if method == "agent.list":
+            return {"type": "agent_list", "agents": [agent]}
+        return {
+            "type": "session_snapshot",
+            "snapshot": {
+                "version": "fake",
+                "protocol": 17,
+                "workspaces": [self._workspace("static-workspace")],
+                "tabs": [self._tab("static-tab", "static-workspace")],
+                "panes": [self._pane(pane_id, "static-tab", "static-workspace")],
+                "layouts": [],
+                "agents": [agent],
+            },
+        }
 
     def _worktree_launch_state(self, token: str) -> Optional[dict]:
         """The live state of a worktree launch script, created on its first
@@ -1193,7 +1236,12 @@ class Server:
 
 def main() -> None:
     arguments = parse_arguments()
-    server = Server(arguments.socket, arguments.stale_socket, arguments.count_file)
+    server = Server(
+        arguments.socket,
+        arguments.stale_socket,
+        arguments.count_file,
+        static_agent=arguments.static_agent,
+    )
 
     def stop(_signal: int, _frame: object) -> None:
         server.close()

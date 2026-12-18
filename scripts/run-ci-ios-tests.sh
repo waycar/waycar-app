@@ -113,6 +113,8 @@ pairing_pid=""
 pairing_mismatched_pid=""
 password_pid=""
 fake_herdr_pid=""
+# The one-Agent herdr MoshAttachE2ETests attaches through mosh.
+mosh_herdr_pid=""
 weak_network_pid=""
 core_pid=""
 codex_pid=""
@@ -168,6 +170,12 @@ zellij_path="$zellij_home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 zellij_binary="$zellij_home/.local/bin/zellij"
 zellij_pid=""
 zellij_fixture_configuration_base64=""
+
+# The mosh attach fixture (MoshAttachE2ETests): the machine's mosh-server,
+# linked into the fixture PATH, and a one-Agent herdr whose pane attaches
+# through it.
+mosh_fixture_available=0
+mosh_fixture_configuration_base64=""
 
 # The tmux backend fixture (ADR 0026): the runner's tmux, linked into the
 # fixture PATH, serving a private server under this directory. tmux_binary is
@@ -442,7 +450,7 @@ dump_fixture_logs() {
         [[ -s "$log" ]] || continue
         name=$(basename "$log")
         case "$name" in
-            sshd-*.log | herdr-core-*.log | codex-*.log | opencode-*.log | weak-network.log | fake-herdr.log | host-load.log) ;;
+            sshd-*.log | herdr-core-*.log | codex-*.log | opencode-*.log | weak-network.log | fake-herdr.log | fake-herdr-mosh.log | host-load.log) ;;
             *) continue ;;
         esac
         echo "===== $log (last $fixture_log_tail_lines lines)" >&2
@@ -671,6 +679,37 @@ for line in lines.splitlines():
     return 1
 }
 
+# mosh-server detaches from the bootstrap exec that starts it, so stopping
+# sshd leaves the servers the mosh suites started; a server with no client
+# waits 60 s, one whose client left without the shutdown handshake waits
+# MOSH_SERVER_NETWORK_TMOUT. Every one carries the fixture HOME in its
+# environment (`ps eww`), which is how they are found: never by name alone,
+# since the developer's own mosh sessions run the same binary.
+stop_mosh_fixture_servers() {
+    local pids attempt
+    [[ -d "$fixture_home" ]] || return 0
+    for attempt in TERM KILL check; do
+        pids=$(/usr/bin/python3 -c '
+import os, subprocess, sys
+lines = subprocess.run(["ps", "eww", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+home = "HOME=" + sys.argv[1]
+for line in lines.splitlines():
+    pid, _, command = line.strip().partition(" ")
+    words = command.split()
+    if pid.isdigit() and int(pid) != os.getpid() and "mosh-server" in command.split(" -- ")[0] \
+            and home in words:
+        print(pid)
+' "$fixture_home" 2>/dev/null || true)
+        [[ -n "$pids" ]] || return 0
+        [[ "$attempt" != check ]] || break
+        # shellcheck disable=SC2086
+        kill -s "$attempt" $pids >/dev/null 2>&1
+        sleep 1
+    done
+    echo "mosh fixture servers outlived the run: $pids" >&2
+    return 1
+}
+
 # Zellij reads only the scratch environment, never the developer's session
 # index or sockets. Daemonized servers and pane programs are found by this
 # HOME in argv or environment, not by program name (other runs use Zellij).
@@ -864,6 +903,15 @@ cleanup() {
         kill "$fake_herdr_pid" >/dev/null 2>&1
         wait "$fake_herdr_pid" 2>/dev/null
     fi
+    if [[ -n "$mosh_herdr_pid" ]]; then
+        kill "$mosh_herdr_pid" >/dev/null 2>&1
+        wait "$mosh_herdr_pid" 2>/dev/null
+    fi
+    if ! stop_mosh_fixture_servers; then
+        if [[ "$status" -eq 0 ]]; then
+            status=1
+        fi
+    fi
     if [[ -n "$weak_network_pid" ]]; then
         kill "$weak_network_pid" >/dev/null 2>&1
         wait "$weak_network_pid" 2>/dev/null
@@ -1018,6 +1066,7 @@ clear_simulator_environment() {
         WAYCAR_CODEX_E2E_CONFIG \
         WAYCAR_OPENCODE_E2E_CONFIG \
         WAYCAR_ZELLIJ_E2E_CONFIG \
+        WAYCAR_MOSH_E2E_CONFIG \
         WAYCAR_PAIRING_E2E_CONFIG; do
         # launchctl takes one variable per call and each `simctl spawn` costs
         # seconds; run the round trips concurrently and collect them below.
@@ -2034,6 +2083,26 @@ elif [[ "$ci_lane" == "app" ]]; then
         "gate does not prove the tmux backend." >&2
 fi
 
+# mosh-server, linked into the fixture PATH like tmux: the mosh probe and
+# every bootstrap find it there. Homebrew's prefixes are checked too, since
+# the step's own PATH need not hold them.
+mosh_server_binary="$(command -v mosh-server || true)"
+for candidate in /opt/homebrew/bin/mosh-server /usr/local/bin/mosh-server; do
+    if [[ -z "$mosh_server_binary" && -x "$candidate" ]]; then
+        mosh_server_binary="$candidate"
+    fi
+done
+if [[ -n "$mosh_server_binary" ]]; then
+    ln -s "$mosh_server_binary" "$fixture_dir/bin/mosh-server"
+    mosh_fixture_available=1
+elif [[ "$ci_lane" == "app" && "$mandatory_matrix" == "1" ]]; then
+    echo "mosh-server is required for the mandatory mosh attach suite" >&2
+    exit 1
+elif [[ "$ci_lane" == "app" ]]; then
+    echo "WARNING: no mosh-server on this machine; MoshAttachE2ETests will not" \
+        "run and this gate does not prove that Agent attaches ride mosh." >&2
+fi
+
 # The runner's tmux is one release, and Hosts run what their distribution
 # ships. Between 3.2a (Ubuntu 22.04, EL9), 3.4 (Ubuntu 24.04) and 3.5a
 # (Debian 13) control mode differs in ways the current release cannot show:
@@ -2302,6 +2371,14 @@ ln -s \
     --count-file "$streamlocal_count_file" \
     > "$fixture_dir/fake-herdr.log" 2>&1 &
 fake_herdr_pid=$!
+mosh_herdr_socket="$fixture_home/.waycar-ci/mosh-herdr.sock"
+mosh_agent_pane="mosh:p1"
+/usr/bin/python3 scripts/fixtures/fake-herdr-streamlocal.py \
+    --socket "$mosh_herdr_socket" \
+    --count-file "$fixture_home/.waycar-ci/mosh-herdr-count" \
+    --static-agent "$mosh_agent_pane" \
+    > "$fixture_dir/fake-herdr-mosh.log" 2>&1 &
+mosh_herdr_pid=$!
 
 # The weak-network route. `pfctl`/`dummynet` need root and the Network Link
 # Conditioner is machine-wide, so degrade one TCP path instead: the suite
@@ -2914,6 +2991,16 @@ if [[ "$tmux_fixture_available" == "1" ]]; then
     fixture_tmux_version="$tmux_version"
 fi
 fixture_configuration_base64=$(encode_fixture_configuration "$fixture_tmux_version")
+if [[ "$mosh_fixture_available" == "1" ]]; then
+    mosh_fixture_configuration_base64=$(printf \
+        '{"host":"127.0.0.1","port":%s,"username":"%s","deviceKeySeed":"%s","homePath":"%s","socketPath":"%s","paneID":"%s"}' \
+        "$modern_port" \
+        "$fixture_username" \
+        "$device_key_seed" \
+        "$fixture_home" \
+        "$mosh_herdr_socket" \
+        "$mosh_agent_pane" | base64)
+fi
 jump_fixture_configuration=$(printf \
     '{"host":"127.0.0.1","jumpPort":%s,"forwardingDeniedPort":%s,"targetHost":"127.0.0.1","targetPort":%s,"outerStallPort":%s,"innerStallHost":"127.0.0.1","innerStallPort":%s,"username":"%s","deviceKeySeed":"%s","socketPath":"%s"}' \
     "$modern_port" \
@@ -3103,6 +3190,15 @@ assert_full_lane_coverage() {
         printf '%s\n' "${tmux_suite_tests[@]}" >> "$covered"
         LC_ALL=C sort -u -o "$covered" "$covered"
     fi
+    if [[ "$mosh_fixture_available" != "1" ]]; then
+        # A machine without mosh-server outside merge CI, which refuses to
+        # start without it.
+        printf '%s\n' \
+            '"the probe passes and an Agent bootstrap reaches its pane over UDP"' \
+            '"an Agent attach on a Host whose mosh probe passed rides mosh"' \
+            >> "$covered"
+        LC_ALL=C sort -u -o "$covered" "$covered"
+    fi
 
     sed -n 's/^.*Test \(.*\) skipped: .*$/\1/p' "$log" \
         | LC_ALL=C sort -u > "$skipped"
@@ -3219,6 +3315,26 @@ for suite in \
     PairingCeremonyE2ETests; do
     ln -s "SharedFixtureE2ETests.log" "$fixture_dir/$suite.log"
 done
+
+# An Agent attach on a Host whose mosh works rides mosh: the Console's own
+# attach path against the direct sshd, the one-Agent herdr, the machine's
+# mosh-server and SwiftMosh's UDP client on loopback. Its servers are stopped
+# as soon as the suite ends.
+if [[ "$mosh_fixture_available" == "1" ]]; then
+    # Read through variable indirection by push_simulator_environment.
+    # shellcheck disable=SC2034
+    WAYCAR_MOSH_E2E_CONFIG="$mosh_fixture_configuration_base64"
+    push_simulator_environment \
+        WAYCAR_SSH_E2E_CONFIG \
+        WAYCAR_SSH_JUMP_E2E_CONFIG \
+        WAYCAR_SSH_E2E_TIMEOUT_SCALE \
+        WAYCAR_PAIRING_E2E_CONFIG \
+        WAYCAR_MOSH_E2E_CONFIG
+    run_suite MoshAttachE2ETests 2 1 0 MoshAttachE2ETests
+    assert_behavior "Agent attach rides mosh" MoshAttachE2ETests \
+        '"an Agent attach on a Host whose mosh probe passed rides mosh"'
+    stop_mosh_fixture_servers || exit 1
+fi
 
 # The tmux backend (ADR 0026) against real sshd and the fixture's private tmux
 # server. Its own lane: every test resets that one server, so nothing else may
