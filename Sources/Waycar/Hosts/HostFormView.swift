@@ -293,7 +293,7 @@ struct HostFormView: View {
         switch moshTest {
         case .idle:
             Label(
-                "Not tested yet — sessions use SSH until mosh is proven",
+                "Not tested yet. Sessions use SSH until mosh passes.",
                 systemImage: "circle.dashed")
                 .foregroundStyle(.secondary)
         case .testing:
@@ -302,13 +302,10 @@ struct HostFormView: View {
                 Text("Testing mosh on this Host…")
             }
         case .available:
-            Label("Mosh available on this Host", systemImage: "checkmark.circle.fill")
+            Label("Mosh works on this Host", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .unavailable:
-            Label(
-                "Mosh handshake failed — sessions will use SSH",
-                systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.yellow)
+        case .unavailable(let reason):
+            MoshExplanationRow(explanation: MoshExplanation(reason))
         case .couldNotConnect(let reason):
             Label(
                 "Could not connect to test. \(reason)",

@@ -156,7 +156,7 @@ final actor FakeTransport: Transport {
     }
 
     // mosh is not scripted in store tests; every attach stays SSH.
-    func probeMoshServer() async throws -> Bool { false }
+    func probeMoshServer() async throws -> MoshProbeResult { .unavailable(.unsupported) }
     func runMoshBootstrap(_ request: TerminalAttachRequest) async throws -> MoshBootstrap {
         throw TransportError.channelFailed(detail: "FakeTransport does not script mosh")
     }

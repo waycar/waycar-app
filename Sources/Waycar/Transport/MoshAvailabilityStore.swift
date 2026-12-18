@@ -5,7 +5,8 @@ import OSLog
 /// (#105): a mosh session that reached its server proves mosh available
 /// there; one whose server never answered marks UDP blocked on that network,
 /// so attaches there go straight to SSH. The connect-time probe records its
-/// answer the same way. Kept across launches for a day, so a cold-restored
+/// answer the same way, with why mosh is unavailable when it found out, so
+/// the Host page can say so after a relaunch. Kept across launches for a day, so a cold-restored
 /// Agent rides mosh from its first attach and the probe only runs where
 /// nothing fresh is known.
 ///
@@ -28,6 +29,8 @@ final class MoshAvailabilityStore {
     private struct Record: Codable, Equatable, Sendable {
         let target: ConsoleInventoryCache.Target
         let outcome: Outcome
+        /// Absent from files written before reasons were kept.
+        let reason: MoshUnavailableReason?
         let recordedAt: Date
     }
 
@@ -124,20 +127,38 @@ final class MoshAvailabilityStore {
     /// What was learned about `host` on `network` within the last day; nil
     /// when nothing fresh is known, or the device has no usable path.
     func outcome(for host: Host, network: NetworkPathKey?) -> Outcome? {
+        freshRecord(for: host, network: network)?.outcome
+    }
+
+    /// Why mosh was unavailable for `host` on `network`, when the outcome
+    /// remembered there is unavailable and its reason was known.
+    func unavailableReason(for host: Host, network: NetworkPathKey?) -> MoshUnavailableReason? {
+        guard let record = freshRecord(for: host, network: network),
+            record.outcome == .unavailable
+        else { return nil }
+        return record.reason
+    }
+
+    private func freshRecord(for host: Host, network: NetworkPathKey?) -> Record? {
         loadIfNeeded()
         guard let network,
             let record = hosts[host.id.uuidString]?[network.moshAvailabilityKey],
             record.target == ConsoleInventoryCache.Target(host),
             now().timeIntervalSince(record.recordedAt) < Self.freshness
         else { return nil }
-        return record.outcome
+        return record
     }
 
-    func record(_ outcome: Outcome, for host: Host, network: NetworkPathKey?) {
+    /// `reason` counts only for an unavailable outcome.
+    func record(
+        _ outcome: Outcome, reason: MoshUnavailableReason? = nil,
+        for host: Host, network: NetworkPathKey?
+    ) {
         loadIfNeeded()
         guard let network else { return }
         let record = Record(
-            target: ConsoleInventoryCache.Target(host), outcome: outcome, recordedAt: now())
+            target: ConsoleInventoryCache.Target(host), outcome: outcome,
+            reason: outcome == .unavailable ? reason : nil, recordedAt: now())
         var networks = hosts[host.id.uuidString] ?? [:]
         // A Host re-targeted since keeps nothing from its old address.
         networks = networks.filter { $0.value.target == record.target }

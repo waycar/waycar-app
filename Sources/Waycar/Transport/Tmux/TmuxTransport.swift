@@ -890,7 +890,7 @@ actor TmuxTransport: HostToolsTransport {
 
     // MARK: Host services
 
-    func probeMoshServer() async throws -> Bool { try await session.probeMoshServer() }
+    func probeMoshServer() async throws -> MoshProbeResult { try await session.probeMoshServer() }
     func remoteHomeDirectory() async throws -> String { try await session.remoteHomeDirectory() }
 
     func listDirectories(at path: String) async throws -> RemoteDirectoryListing {

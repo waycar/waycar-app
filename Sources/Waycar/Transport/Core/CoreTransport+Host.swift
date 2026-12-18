@@ -36,9 +36,9 @@ extension CoreTransport {
         }
     }
 
-    /// herdr-core has no mosh path in this release: reporting no mosh-server
+    /// herdr-core has no mosh path in this release: reporting it unsupported
     /// keeps the mosh runner from trying, and Attach stays on SSH.
-    func probeMoshServer() async throws -> Bool { false }
+    func probeMoshServer() async throws -> MoshProbeResult { .unavailable(.unsupported) }
 
     func runMoshBootstrap(_ request: TerminalAttachRequest) async throws -> MoshBootstrap {
         throw TransportError.moshSessionFailed(detail: "mosh is not available on herdr-core yet")

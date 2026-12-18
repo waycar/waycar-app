@@ -49,7 +49,7 @@ extension ZellijTransport {
         return try await driver.prepare()
     }
 
-    func probeMoshServer() async throws -> Bool { try await session.probeMoshServer() }
+    func probeMoshServer() async throws -> MoshProbeResult { try await session.probeMoshServer() }
 
     func runMoshBootstrap(_ request: TerminalAttachRequest) async throws -> MoshBootstrap {
         let (pane, _) = try attachLocation(request)

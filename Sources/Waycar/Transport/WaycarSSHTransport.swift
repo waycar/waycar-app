@@ -2701,7 +2701,7 @@ actor WaycarSSHTransport: Transport {
             bindsToPeer: bindsToPeer)
     }
 
-    func probeMoshServer() async throws -> Bool {
+    func probeMoshServer() async throws -> MoshProbeResult {
         try await session.probeMoshServer()
     }
 
@@ -2828,10 +2828,10 @@ actor WaycarSSHTransport: Transport {
         // Probes pass `appendsTarget: false`: their keep-alive command must
         // not receive the pane id — `sleep 120 mosh-probe` would reject the
         // extra argument and exit, killing the proof session on connect.
-        // `-l LANG=en_US.UTF-8` gives the server-side PTY the UTF-8 locale
-        // the attach TUI needs; the exec itself stays LC_ALL=C-prefixed by
-        // the Host-command wrapper, which only affects mosh-server's own
-        // argument parsing.
+        // `-l LANG=$mosh_lang` gives the server-side PTY a UTF-8 locale the
+        // Host has, which the attach TUI needs
+        // (`HostSSHSession.moshLocaleChoice`); the exec itself stays
+        // LC_ALL=C-prefixed by the Host-command wrapper.
         let targetArgument = appendsTarget ? " \"$1\"" : ""
         // TERM must ride the wrapper: the bootstrap exec runs without a
         // PTY, so nothing sets a terminal type for mosh-server's own PTY —

@@ -77,6 +77,34 @@ struct MoshEligibilityMachineTests {
         #expect(chosen.knownAvailability(of: host) == false)
     }
 
+    /// Why mosh is unavailable rides with the outcome: a probe's reason, the
+    /// memory's, a session's silence. A same-generation fallback keeps the
+    /// reason a session already gave, and an available answer drops it.
+    @Test func anUnavailableOutcomeKeepsItsReason() {
+        var machine = probing
+        _ = machine.handle(.connectProbeFinished(
+            host, generation: 1, available: false, cancelled: false, reason: .notInstalled))
+        #expect(machine.outcome(of: host)?.reason == .notInstalled)
+
+        var remembered = Machine()
+        _ = remembered.handle(.reconcile(
+            host, generation: 1, remembered: false, canProbe: true, rememberedReason: .noUTF8Locale))
+        #expect(remembered.outcome(of: host)?.reason == .noUTF8Locale)
+
+        var silent = available
+        _ = silent.handle(.recordOutcome(host, generation: 1, available: false, reason: .udpBlocked))
+        _ = silent.handle(.invalidate(host, generation: 1, cause: .automaticFallback))
+        #expect(silent.outcome(of: host) == Machine.Outcome(generation: 1, available: false, reason: .udpBlocked))
+        _ = silent.handle(.invalidate(host, generation: 2, cause: .automaticFallback))
+        #expect(silent.outcome(of: host)?.reason == nil, "another connection's reason does not carry over")
+
+        var retested = machine
+        _ = retested.handle(.reprobe(host, generation: 1))
+        _ = retested.handle(.reprobeEnded(
+            host, token: 1, generation: 1, available: true, reason: .notInstalled))
+        #expect(retested.outcome(of: host) == Machine.Outcome(generation: 1, available: true))
+    }
+
     @Test func anAvailableConnectProbeUpgradesConnectingAttaches() {
         var machine = probing
         #expect(

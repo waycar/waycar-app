@@ -89,3 +89,53 @@ enum MoshTransportChoice: Equatable, Sendable {
         }
     }
 }
+
+/// Why mosh cannot carry a Host's sessions, as a probe or a session found
+/// out. Fixed cases only: no Host output rides it, so it may be logged and
+/// remembered on the device (`MoshAvailabilityStore`).
+enum MoshUnavailableReason: String, Codable, Sendable, CaseIterable {
+    /// `mosh-server` is not on the PATH the bootstrap searches.
+    case notInstalled
+    /// mosh-server refused to start: the Host has no UTF-8 locale it could
+    /// use (`HostSSHSession.moshLocaleChoice`).
+    case noUTF8Locale
+    /// mosh-server started, but nothing came back over UDP.
+    case udpBlocked
+    /// mosh-server did not start, for another reason.
+    case serverDidNotStart
+    /// This Transport has no mosh path (herdr-core, the server chats, the
+    /// sample and the demo).
+    case unsupported
+
+    /// What mosh-server 1.4.0 prints when no UTF-8 locale works
+    /// (`src/frontend/mosh-server.cc`), before it lists `locale`'s output.
+    static let localeRefusal = "mosh-server needs a UTF-8 native locale to run"
+}
+
+/// What one mosh probe found on a Host (`Transport.probeMoshServer`).
+enum MoshProbeResult: Equatable, Sendable {
+    case available
+    /// `detail` is what mosh-server or the client said, for the Host page's
+    /// own test. It may name the Host, so it never leaves the device.
+    case unavailable(MoshUnavailableReason, detail: String? = nil)
+
+    var isAvailable: Bool { self == .available }
+
+    var unavailableReason: MoshUnavailableReason? {
+        guard case .unavailable(let reason, _) = self else { return nil }
+        return reason
+    }
+
+    /// A probe bootstrap that printed no `MOSH CONNECT` banner: its output
+    /// says whether mosh-server refused for want of a UTF-8 locale.
+    static func failedStart(output: Data) -> MoshProbeResult {
+        let text = String(decoding: output, as: UTF8.self)
+        guard !text.contains(MoshUnavailableReason.localeRefusal) else {
+            return .unavailable(.noUTF8Locale)
+        }
+        return .unavailable(
+            .serverDidNotStart,
+            detail: "mosh-server did not print a MOSH CONNECT banner."
+                + " Exec output tail: \(HostSSHSession.outputTail(output))")
+    }
+}

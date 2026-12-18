@@ -5,7 +5,8 @@ import Foundation
 ///
 /// - **Known**: what this connection's probe, a mosh session's proof or the
 ///   memory for this network said, under the connection generation it was
-///   learned on (`outcome`). Unknown reads the network's memory.
+///   learned on (`outcome`), with why mosh is unavailable when that is
+///   known. Unknown reads the network's memory.
 /// - **Invalidated**: an automatic fallback for one generation, or the
 ///   user's "Use SSH Instead", which holds across generations and networks
 ///   until the capsule's re-probe asks again. A probe or proof landing for
@@ -25,6 +26,9 @@ struct MoshEligibilityMachine: StateMachine {
     struct Outcome: Equatable, Sendable {
         let generation: UInt64
         let available: Bool
+        /// Why mosh is unavailable, when a probe or a session found out;
+        /// nil when available.
+        var reason: MoshUnavailableReason? = nil
     }
 
     struct Invalidation: Equatable, Sendable {
@@ -57,20 +61,29 @@ struct MoshEligibilityMachine: StateMachine {
         /// Instead" on `generation`.
         case invalidate(Host.ID, generation: UInt64, cause: MoshInvalidationCause)
         /// A session's first contact on the network the device is still on.
-        case recordOutcome(Host.ID, generation: UInt64, available: Bool)
+        case recordOutcome(
+            Host.ID, generation: UInt64, available: Bool, reason: MoshUnavailableReason? = nil)
         /// The capsule's tap on a connected Host.
         case reprobe(Host.ID, generation: UInt64)
         /// A rebuild's look at the Host's mosh-capable projection.
         /// `remembered` is what this network's memory holds (read only when
         /// the generation is not settled); `canProbe` whether the
         /// projection is connected, has its first snapshot and no attach
-        /// bootstraps mosh on the Host.
-        case reconcile(Host.ID, generation: UInt64, remembered: Bool?, canProbe: Bool)
+        /// bootstraps mosh on the Host. `rememberedReason` is why the memory
+        /// holds unavailable, when it knows.
+        case reconcile(
+            Host.ID, generation: UInt64, remembered: Bool?, canProbe: Bool,
+            rememberedReason: MoshUnavailableReason? = nil)
         /// A connect probe's answer: nil when it no longer counts;
-        /// `cancelled` whether its task was cancelled.
-        case connectProbeFinished(Host.ID, generation: UInt64, available: Bool?, cancelled: Bool)
+        /// `cancelled` whether its task was cancelled; `reason` why an
+        /// unavailable answer is no.
+        case connectProbeFinished(
+            Host.ID, generation: UInt64, available: Bool?, cancelled: Bool,
+            reason: MoshUnavailableReason? = nil)
         /// A re-probe's task ended, with its answer if it got one that counts.
-        case reprobeEnded(Host.ID, token: UInt64, generation: UInt64, available: Bool?)
+        case reprobeEnded(
+            Host.ID, token: UInt64, generation: UInt64, available: Bool?,
+            reason: MoshUnavailableReason? = nil)
         /// A new network reading; `hasPath` false when the path was lost.
         case networkChanged(hasPath: Bool)
         /// The Host was removed or edited; `keepsTarget` when its connection
@@ -134,7 +147,9 @@ struct MoshEligibilityMachine: StateMachine {
         switch event {
         case .invalidate(let hostID, let generation, let cause):
             update(hostID) { entry in
-                entry.outcome = Outcome(generation: generation, available: false)
+                // A session's silence may land first: its reason stays.
+                let known = entry.outcome.flatMap { $0.generation == generation ? $0.reason : nil }
+                entry.outcome = Outcome(generation: generation, available: false, reason: known)
                 if cause == .automaticFallback, entry.invalidation?.cause == .userChoseSSH {
                     return
                 }
@@ -142,9 +157,9 @@ struct MoshEligibilityMachine: StateMachine {
             }
             return []
 
-        case .recordOutcome(let hostID, let generation, let available):
+        case .recordOutcome(let hostID, let generation, let available, let reason):
             if available, isInvalidated(hostID, through: generation) { return [] }
-            update(hostID) { $0.outcome = Outcome(generation: generation, available: available) }
+            update(hostID) { $0.outcome = Self.outcome(generation, available, reason) }
             return []
 
         case .reprobe(let hostID, let generation):
@@ -158,19 +173,19 @@ struct MoshEligibilityMachine: StateMachine {
             }
             return [.startProbe(hostID, .reprobe(token: token, generation: generation))]
 
-        case .reconcile(let hostID, let generation, let remembered, let canProbe):
+        case .reconcile(let hostID, let generation, let remembered, let canProbe, let reason):
             guard !isSettled(hostID, generation: generation) else { return [] }
             if let remembered {
                 update(hostID) { $0.settledGeneration = generation }
                 guard !isInvalidated(hostID, through: generation) else { return [] }
-                update(hostID) { $0.outcome = Outcome(generation: generation, available: remembered) }
+                update(hostID) { $0.outcome = Self.outcome(generation, remembered, reason) }
                 return []
             }
             guard canProbe, state[hostID]?.invalidation?.cause != .userChoseSSH else { return [] }
             update(hostID) { $0.settledGeneration = generation }
             return [.startProbe(hostID, .connect(generation: generation))]
 
-        case .connectProbeFinished(let hostID, let generation, let available, let cancelled):
+        case .connectProbeFinished(let hostID, let generation, let available, let cancelled, let reason):
             guard let available else {
                 if !cancelled, isSettled(hostID, generation: generation) {
                     update(hostID) { $0.settledGeneration = nil }
@@ -178,13 +193,13 @@ struct MoshEligibilityMachine: StateMachine {
                 return []
             }
             guard !landsStale(hostID, generation: generation) else { return [] }
-            update(hostID) { $0.outcome = Outcome(generation: generation, available: available) }
+            update(hostID) { $0.outcome = Self.outcome(generation, available, reason) }
             return available ? [.upgrade(hostID, connectingOnly: true)] : []
 
-        case .reprobeEnded(let hostID, let token, let generation, let available):
+        case .reprobeEnded(let hostID, let token, let generation, let available, let reason):
             var effects: [Effect] = []
             if let available, !landsStale(hostID, generation: generation) {
-                update(hostID) { $0.outcome = Outcome(generation: generation, available: available) }
+                update(hostID) { $0.outcome = Self.outcome(generation, available, reason) }
                 if available { effects.append(.upgrade(hostID, connectingOnly: false)) }
             }
             if state[hostID]?.reprobe == token {
@@ -220,6 +235,13 @@ struct MoshEligibilityMachine: StateMachine {
             }
             return []
         }
+    }
+
+    /// An answer's outcome: a reason belongs only to an unavailable one.
+    private static func outcome(
+        _ generation: UInt64, _ available: Bool, _ reason: MoshUnavailableReason?
+    ) -> Outcome {
+        Outcome(generation: generation, available: available, reason: available ? nil : reason)
     }
 
     /// Whether mosh was invalidated for the Host on `generation` or later,

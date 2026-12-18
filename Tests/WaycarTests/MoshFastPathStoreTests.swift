@@ -298,6 +298,37 @@ struct MoshAvailabilityStoreTests {
         }
     }
 
+    /// Why mosh was unavailable survives a relaunch, so the Host page still
+    /// says why after a cold start; a file written before reasons were kept
+    /// still reads, with no reason.
+    @Test func reasonsSurviveARelaunchAndOldFilesStillRead() async throws {
+        let file = Self.temporaryFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let host = Host.fixture()
+        let store = MoshAvailabilityStore(fileURL: file)
+        store.record(.unavailable, reason: .notInstalled, for: host, network: home)
+        store.record(.available, reason: .udpBlocked, for: host, network: cafe)
+        #expect(store.unavailableReason(for: host, network: home) == .notInstalled)
+        #expect(store.unavailableReason(for: host, network: cafe) == nil, "available has no reason")
+
+        try await pollUntil("the next launch should read the reason back") {
+            MoshAvailabilityStore(fileURL: file).unavailableReason(for: host, network: home)
+                == .notInstalled
+        }
+
+        let oldFile = Self.temporaryFile()
+        defer { try? FileManager.default.removeItem(at: oldFile.deletingLastPathComponent()) }
+        MoshAvailabilityStore(fileURL: oldFile).record(.unavailable, for: host, network: home)
+        try await pollUntil("the record should be written") {
+            (try? Data(contentsOf: oldFile)) != nil
+        }
+        let written = try String(decoding: Data(contentsOf: oldFile), as: UTF8.self)
+        #expect(!written.contains("reason"), "no reason, no key: the old file format")
+        let reread = MoshAvailabilityStore(fileURL: oldFile)
+        #expect(reread.outcome(for: host, network: home) == .unavailable)
+        #expect(reread.unavailableReason(for: host, network: home) == nil)
+    }
+
     /// A CarPlay launch with the phone locked cannot read the `.complete`
     /// file. What it learns meanwhile is kept in memory and nothing is
     /// written over the file; once unlocked both answer.

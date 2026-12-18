@@ -344,8 +344,17 @@ extension HostSSHSession {
 
     // MARK: mosh
 
-    /// Command the mosh availability probe runs on the Host.
-    static let moshProbeCommand = "command -v mosh-server"
+    /// Command the mosh availability probe runs on the Host: is
+    /// `mosh-server` on the PATH the bootstrap searches
+    /// (`HerdrHostPath.pathExport`)? A bare SSH exec on a Mac lacks
+    /// Homebrew's directories, where most Macs keep it. Without
+    /// `searchesSystemDirectories` (real-SSH fixtures only) the machine-wide
+    /// prefixes stay out, as in backend detection.
+    static func moshProbeCommand(searchesSystemDirectories: Bool) -> String {
+        let extraPATH = searchesSystemDirectories
+            ? HerdrHostPath.extraPATH : HerdrHostPath.homeExtraPATH
+        return "/bin/sh -c 'export PATH=\"$PATH:\(extraPATH)\"; command -v mosh-server'"
+    }
 
     /// The probe's wrapped command prints this marker; seeing it
     /// rendered back on the device proves the UDP session end-to-end.
@@ -361,21 +370,23 @@ extension HostSSHSession {
     /// short-lived ``MoshAttachSession`` whose output is read on a bounded
     /// watchdog. `command -v mosh-server` only answers whether the binary
     /// is installed — it cannot see a UDP path that a firewall or NAT
-    /// blocks even on a healthy Host.
-    func probeMoshServer() async throws -> Bool {
-        let output = try await runHostCommand(Self.moshProbeCommand)
-        guard !output.isEmpty else { return false }
-        try await probeMoshHandshake()
-        return true
+    /// blocks even on a healthy Host. A definite no says why; a probe that
+    /// could not finish (the connection, a budget) throws.
+    func probeMoshServer() async throws -> MoshProbeResult {
+        let output = try await runHostCommand(
+            Self.moshProbeCommand(searchesSystemDirectories: detectionSearchesSystemDirectories))
+        guard !output.isEmpty else { return .unavailable(.notInstalled) }
+        return try await probeMoshHandshake()
     }
 
     /// One full mosh handshake proof. Bootstraps `mosh-server new` around a
     /// trivial keep-alive (not a live Agent's pane), runs a swift-mosh
     /// session through ``MoshAttachSession``, and reads its output under a
     /// watchdog: the marker rendering back, or the server ending the session
-    /// cleanly, proves the UDP path; a thrown failure or the watchdog
-    /// expiring first marks the handshake failed.
-    private func probeMoshHandshake() async throws {
+    /// cleanly, proves the UDP path; a mosh session failure or the watchdog
+    /// expiring first means UDP does not get through. A bootstrap without a
+    /// banner means mosh-server did not start, and its output says why.
+    private func probeMoshHandshake() async throws -> MoshProbeResult {
         let bootstrap: MoshBootstrap
         do {
             let socketPath = try await resolvedSocketPath()
@@ -383,20 +394,25 @@ extension HostSSHSession {
                 try WaycarSSHTransport.moshProbeBootstrapCommand(
                     socketPath: socketPath, bindsToPeer: bindsToPeer)
             } missingBanner: { output in
-                .moshSessionFailed(
-                    detail: "mosh-server did not print a MOSH CONNECT banner."
-                        + " Exec output tail: \(Self.outputTail(output))")
+                MoshProbeNoBanner(output: output)
             }
+        } catch let noBanner as MoshProbeNoBanner {
+            return .failedStart(output: noBanner.output)
         } catch let error as TransportError {
             throw error
         } catch {
-            throw TransportError.moshSessionFailed(
-                detail: "The mosh bootstrap could not run. (\(error))")
+            return .unavailable(
+                .serverDidNotStart, detail: "The mosh bootstrap could not run. (\(error))")
         }
         let session = MoshAttachSession.make(
             bootstrap: bootstrap, cols: 80, rows: 24)
         defer { Task { await session.end() } }
-        try await Self.awaitHandshakeProof(session)
+        do {
+            try await Self.awaitHandshakeProof(session)
+        } catch TransportError.moshSessionFailed(let detail) {
+            return .unavailable(.udpBlocked, detail: detail)
+        }
+        return .available
     }
 
     /// Races the session's output against the watchdog; the first to decide
@@ -434,6 +450,12 @@ extension HostSSHSession {
         }
     }
 
+    /// A probe bootstrap's exec printed no banner; `probeMoshHandshake`
+    /// reads why from its output.
+    private struct MoshProbeNoBanner: Error {
+        let output: Data
+    }
+
     /// The last two non-empty lines of a command's output, for failure
     /// details: a failed `mosh-server new` names its reason there.
     static func outputTail(_ data: Data) -> String {
@@ -468,8 +490,8 @@ extension HostSSHSession {
     /// priority its caller set: attach paths run it interactive.
     func runMoshBootstrap(
         command: @Sendable (_ bindsToPeer: Bool) throws -> String,
-        missingBanner: @Sendable (_ output: Data) -> TransportError = { _ in
-            .channelFailed(detail: "mosh-server did not print a MOSH CONNECT banner")
+        missingBanner: @Sendable (_ output: Data) -> any Error = { _ in
+            TransportError.channelFailed(detail: "mosh-server did not print a MOSH CONNECT banner")
         }
     ) async throws -> MoshBootstrap {
         let exec = Self.cLocaleCommand(
@@ -521,18 +543,33 @@ extension HostSSHSession {
     /// (the local half of `SSH_CONNECTION`), unless that address is
     /// loopback: sshd then sits behind a TCP proxy on the Host (sslh,
     /// HAProxy, stunnel), `-s` would bind loopback, and mosh-server stays
-    /// unbound as before (#122). The script holds no single quote and reads
-    /// neither `$1` nor `$2`, so it rides inside either builder's
-    /// `/bin/sh -c '…'`.
+    /// unbound as before (#122). It starts with `moshLocaleChoice`. The
+    /// script holds no single quote and reads neither `$1` nor `$2`, so it
+    /// rides inside either builder's `/bin/sh -c '…'`.
     static func moshServerInvocation(bindsToPeer: Bool) -> String {
         guard bindsToPeer else {
-            return "exec mosh-server new -c 256 -l LANG=en_US.UTF-8 "
+            return moshLocaleChoice + "exec mosh-server new -c 256 -l LANG=$mosh_lang "
         }
-        return "mosh_addr=${SSH_CONNECTION% *}; "
+        return moshLocaleChoice
+            + "mosh_addr=${SSH_CONNECTION% *}; "
             + "case ${mosh_addr##* } in \"\"|127.*|::1|::ffff:127.*) mosh_bind= ;; "
             + "*) mosh_bind=-s ;; esac; "
-            + "exec mosh-server new $mosh_bind -c 256 -l LANG=en_US.UTF-8 "
+            + "exec mosh-server new $mosh_bind -c 256 -l LANG=$mosh_lang "
     }
+
+    /// Sets `mosh_lang` to the UTF-8 locale mosh-server's `-l LANG=` names:
+    /// `en_US.UTF-8` when the Host has it, else `C.UTF-8`, the only UTF-8
+    /// locale on many minimal Linux images (Docker's `ubuntu` and `debian`).
+    /// mosh-server 1.4.0 first tries the exec's own locale, which
+    /// `cLocaleCommand`'s `LC_ALL=C` makes ASCII, then clears every locale
+    /// variable, applies its `-l` ones and refuses to start unless the
+    /// codeset is UTF-8 ("needs a UTF-8 native locale"); the wrapped command
+    /// inherits that `LANG`. `locale charmap` under `LC_ALL=<name>` is the
+    /// same test (glibc maps `C.UTF-8` to its `C.utf8`). Without a `locale`
+    /// program, or with neither locale, it stays `en_US.UTF-8`.
+    static let moshLocaleChoice = "mosh_lang=en_US.UTF-8; for mosh_l in en_US.UTF-8 C.UTF-8; do "
+        + "if [ \"$(LC_ALL=$mosh_l locale charmap 2>/dev/null)\" = UTF-8 ]; then "
+        + "mosh_lang=$mosh_l; break; fi; done; "
 }
 
 /// The Host's own machine name from a successful `uname -n` exec.

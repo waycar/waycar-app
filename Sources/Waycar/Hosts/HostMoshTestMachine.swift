@@ -3,7 +3,8 @@
 struct HostMoshTestMachine: StateMachine {
     enum Outcome: Equatable, Sendable {
         case available
-        case unavailable(String)
+        case unavailable(MoshUnavailableReason, detail: String?)
+        case couldNotTest(String)
     }
 
     enum State: Equatable, Sendable {
@@ -35,7 +36,8 @@ struct HostMoshTestMachine: StateMachine {
         case .idle: .idle
         case .connecting, .probing, .invalidated: .testing
         case .finished(.available): .available
-        case .finished(.unavailable(let reason)): .unavailable(reason)
+        case .finished(.unavailable(let reason, let detail)): .unavailable(reason, detail: detail)
+        case .finished(.couldNotTest(let message)): .couldNotTest(message)
         }
     }
 
@@ -60,7 +62,7 @@ struct HostMoshTestMachine: StateMachine {
              (.probing(let token), .ended(let completed)),
              (.invalidated(let token), .ended(let completed)):
             guard token == completed else { return [] }
-            state = .finished(.unavailable("The test was interrupted."))
+            state = .finished(.couldNotTest("The test was interrupted."))
             return []
         case (.idle, _), (.connecting, _), (.probing, _), (.finished, _), (.invalidated, _):
             return []

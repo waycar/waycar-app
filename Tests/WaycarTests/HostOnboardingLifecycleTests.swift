@@ -25,6 +25,21 @@ struct HostOnboardingLifecycleTests {
         try await waitUntil("probe transport closed") { await transport.isClosed }
     }
 
+    /// A Host without mosh-server reads as not installed. The page used to
+    /// call every no a failed UDP handshake, which sent people to their
+    /// firewall when mosh was simply missing.
+    @Test func moshTestSaysWhyMoshIsUnavailable() async throws {
+        let transport = ScriptedTransport()
+        await transport.setMoshProbeResult(.unavailable(.notInstalled))
+        let store = makeStore(connector: HostProbeConnector(transport: transport))
+        await store.runMoshSupportCheck()
+        #expect(store.moshSupport == .unavailable(.notInstalled, detail: nil))
+
+        await transport.setMoshProbeFailure(TransportError.timedOut)
+        await store.runMoshSupportCheck()
+        #expect(store.moshSupport == .couldNotTest("The mosh handshake timed out."))
+    }
+
     @Test func hooksFailureClearsBusyAndKeepsThePreviousReport() async throws {
         let transport = FakeTransport(
             pingResult: .success(ServerInfo(version: "3.4", protocolVersion: 0, backend: .tmux)))
@@ -117,7 +132,7 @@ struct HostOnboardingLifecycleTests {
         await gate.open()
         await run.value
         #expect(await transport.moshProbeCount == 0)
-        #expect(store.moshSupport == .unavailable("The test was interrupted."))
+        #expect(store.moshSupport == .couldNotTest("The test was interrupted."))
         try await waitUntil("invalidated mosh transport closed") { await transport.isClosed }
     }
 
@@ -132,7 +147,7 @@ struct HostOnboardingLifecycleTests {
         store.setHostEnabled(false)
         await gate.open()
         await run.value
-        #expect(store.moshSupport == .unavailable("The test was interrupted."))
+        #expect(store.moshSupport == .couldNotTest("The test was interrupted."))
         try await waitUntil("late proof transport closed") { await transport.isClosed }
     }
 

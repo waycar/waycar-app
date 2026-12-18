@@ -6,7 +6,7 @@ enum HostFormMoshTestResult: Equatable, Sendable {
     case idle
     case testing
     case available
-    case unavailable
+    case unavailable(MoshUnavailableReason)
     case couldNotConnect(String)
 }
 
@@ -15,7 +15,7 @@ enum HostFormMoshTestResult: Equatable, Sendable {
 struct HostFormMoshTestMachine: StateMachine {
     enum Outcome: Equatable, Sendable {
         case available
-        case unavailable
+        case unavailable(MoshUnavailableReason)
         case couldNotConnect(String)
     }
 
@@ -60,7 +60,7 @@ struct HostFormMoshTestMachine: StateMachine {
         case .idle: .idle
         case .detecting, .connecting, .probing: .testing
         case .finished(_, .available): .available
-        case .finished(_, .unavailable): .unavailable
+        case .finished(_, .unavailable(let reason)): .unavailable(reason)
         case .finished(_, .couldNotConnect(let reason)): .couldNotConnect(reason)
         }
     }
@@ -168,8 +168,10 @@ final class HostFormMoshTestStore {
             defer { Task { try? await transport.close() } }
             guard machine.handle(.connected(token)) == [.probe(token)] else { return }
             do {
-                let available = try await transport.probeMoshServer()
-                complete(token, available ? .available : .unavailable)
+                switch try await transport.probeMoshServer() {
+                case .available: complete(token, .available)
+                case .unavailable(let reason, _): complete(token, .unavailable(reason))
+                }
             } catch {
                 complete(token, .couldNotConnect("The mosh probe could not run."))
             }

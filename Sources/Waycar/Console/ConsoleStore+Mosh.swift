@@ -7,7 +7,11 @@ enum MoshHostCapsuleState: Equatable, Sendable {
     case untested
     case testing
     case available
-    case unavailable
+    /// SSH because mosh did not work: why, when a probe or a session found
+    /// out (the Host page says so).
+    case unavailable(MoshUnavailableReason?)
+    /// SSH because the user chose it ("Use SSH Instead").
+    case userChoseSSH
 
     /// The transport word for menus: MOSH once a probe proved it, SSH
     /// otherwise, and a testing note while a forced probe runs.
@@ -15,7 +19,7 @@ enum MoshHostCapsuleState: Equatable, Sendable {
         switch self {
         case .available: "MOSH"
         case .testing: "Testing mosh…"
-        case .untested, .unavailable: "SSH"
+        case .untested, .unavailable, .userChoseSSH: "SSH"
         }
     }
 }
@@ -23,6 +27,9 @@ enum MoshHostCapsuleState: Equatable, Sendable {
 struct MoshProbeOutcome: Equatable {
         let generation: UInt64
         let available: Bool
+        var reason: MoshUnavailableReason? = nil
+        /// The user's "Use SSH Instead" stands for the Host.
+        var userChoseSSH = false
     }
 
     /// Feeds the Host's mosh eligibility (`MoshEligibilityMachine`), keeps
@@ -32,8 +39,12 @@ struct MoshProbeOutcome: Equatable {
     @discardableResult
     func sendMosh(_ event: MoshEligibilityMachine.Event) -> [MoshEligibilityMachine.Effect] {
         let effects = moshEligibility.handle(event)
-        let outcomes = moshEligibility.outcomes.mapValues {
-            MoshProbeOutcome(generation: $0.generation, available: $0.available)
+        let outcomes = moshEligibility.state.compactMapValues { entry in
+            entry.outcome.map {
+                MoshProbeOutcome(
+                    generation: $0.generation, available: $0.available, reason: $0.reason,
+                    userChoseSSH: entry.invalidation?.cause == .userChoseSSH)
+            }
         }
         if moshStates != outcomes { moshStates = outcomes }
         let reprobing = moshEligibility.reprobingHosts
@@ -77,15 +88,19 @@ struct MoshProbeOutcome: Equatable {
         // attach until a newer probe (fresh connection generation, manual
         // test, network change, or a runtime mosh failure) replaces it.
         if let known = moshEligibility.knownAvailability(of: hostID) { return known }
-        return rememberedMoshOutcome(for: hostID) == .available
+        return rememberedMoshOutcome(for: hostID)?.outcome == .available
     }
 
     /// What this device learned about the Host's mosh on the network it is
-    /// on now, within the last day (#105).
-    private func rememberedMoshOutcome(for hostID: Host.ID) -> MoshAvailabilityStore.Outcome? {
+    /// on now, within the last day (#105), and why it was unavailable.
+    private func rememberedMoshOutcome(
+        for hostID: Host.ID
+    ) -> (outcome: MoshAvailabilityStore.Outcome, reason: MoshUnavailableReason?)? {
         guard let host = catalog[hostID] else { return nil }
-        return moshFastPath.availability.outcome(
-            for: host, network: moshFastPath.currentNetwork)
+        let availability = moshFastPath.availability
+        let network = moshFastPath.currentNetwork
+        guard let outcome = availability.outcome(for: host, network: network) else { return nil }
+        return (outcome, availability.unavailableReason(for: host, network: network))
     }
 
     /// Marks mosh unavailable for the Host's current connection generation:
@@ -110,9 +125,11 @@ struct MoshProbeOutcome: Equatable {
         _ outcome: MoshAvailabilityStore.Outcome, for hostID: Host.ID, on network: NetworkPathKey?
     ) {
         guard let host = catalog[hostID], network == moshFastPath.currentNetwork else { return }
-        moshFastPath.availability.record(outcome, for: host, network: network)
+        let reason: MoshUnavailableReason? = outcome == .available ? nil : .udpBlocked
+        moshFastPath.availability.record(outcome, reason: reason, for: host, network: network)
         let generation = hostConnectionGenerations[hostID] ?? 0
-        sendMosh(.recordOutcome(hostID, generation: generation, available: outcome == .available))
+        sendMosh(.recordOutcome(
+            hostID, generation: generation, available: outcome == .available, reason: reason))
     }
 
     /// Test surface: the cached probe outcome, proving the probe ran (once)
@@ -127,12 +144,13 @@ struct MoshProbeOutcome: Equatable {
     /// terminal tab — every session on the Host shares it.
 
     /// What the Host's mosh capsule renders. A forced re-probe in flight
-    /// shows testing; otherwise the last proven outcome, or untested
-    /// before any probe has landed for the Host.
+    /// shows testing; otherwise the last proven outcome, with why it is
+    /// SSH, or untested before any probe has landed for the Host.
     func moshCapsuleState(for hostID: Host.ID) -> MoshHostCapsuleState {
         if moshReprobingHosts.contains(hostID) { return .testing }
         guard let outcome = moshStates[hostID] else { return .untested }
-        return outcome.available ? .available : .unavailable
+        if outcome.userChoseSSH { return .userChoseSSH }
+        return outcome.available ? .available : .unavailable(outcome.reason)
     }
 
     /// The capsule's tap: re-probes mosh over the Host's live connection
@@ -154,15 +172,16 @@ struct MoshProbeOutcome: Equatable {
         for case .startProbe(_, .reprobe(let token, _)) in sendMosh(.reprobe(hostID, generation: generation)) {
             startMoshProbe(on: hostID) { [weak self, weak projection] in
                 guard let self else { return }
-                var available: Bool?
+                var answer: MoshProbeAnswer?
                 if let projection, moshProjection(on: hostID) === projection,
                     projection.transportGeneration == generation,
                     projection.status == .connected
                 {
-                    available = await probeMosh(over: projection)
+                    answer = await probeMosh(over: projection)
                 }
                 sendMosh(.reprobeEnded(
-                    hostID, token: token, generation: generation, available: available))
+                    hostID, token: token, generation: generation, available: answer?.available,
+                    reason: answer?.reason))
             }
         }
     }
@@ -174,31 +193,41 @@ struct MoshProbeOutcome: Equatable {
         moshProbeTasks[hostID] = Task { await probe() }
     }
 
-    /// Runs the mosh handshake probe over `projection`'s connection. A
-    /// definite answer — a handshake, or none getting through — is
-    /// remembered for the network the probe began on (#105); a probe the
-    /// link cut short is only this connection's unavailable. nil when the
-    /// answer no longer counts: the probe was cancelled, or the device
-    /// moved to another network meanwhile.
-    private func probeMosh(over projection: HostConsoleProjection) async -> Bool? {
-        let network = moshFastPath.currentNetwork
-        let outcome: MoshAvailabilityStore.Outcome?
+    /// A probe's answer for the eligibility machine: nil `reason` on an
+    /// unavailable one means the probe could not finish.
+    struct MoshProbeAnswer {
         let available: Bool
+        let reason: MoshUnavailableReason?
+    }
+
+    /// Runs the mosh handshake probe over `projection`'s connection. A
+    /// definite answer — a handshake, or why there is none — is remembered
+    /// for the network the probe began on (#105); a probe the link cut short
+    /// is only this connection's unavailable. nil when the answer no longer
+    /// counts: the probe was cancelled, or the device moved to another
+    /// network meanwhile.
+    private func probeMosh(over projection: HostConsoleProjection) async -> MoshProbeAnswer? {
+        let network = moshFastPath.currentNetwork
+        let result: MoshProbeResult?
         do {
-            available = try await projection.session.withTransport { transport in
+            result = try await projection.session.withTransport { transport in
                 try await transport.probeMoshServer()
             }
-            outcome = available ? .available : .unavailable
-        } catch TransportError.moshSessionFailed {
-            (available, outcome) = (false, .unavailable)
         } catch {
-            (available, outcome) = (false, nil)
+            result = nil
         }
         guard !Task.isCancelled, network == moshFastPath.currentNetwork else { return nil }
-        if let outcome, let host = catalog[projection.host.id] {
-            moshFastPath.availability.record(outcome, for: host, network: network)
+        guard let result else { return MoshProbeAnswer(available: false, reason: nil) }
+        let reason = result.unavailableReason
+        // A fixed word only: the reason never carries Host output.
+        NetworkLog.logger.notice(
+            "mosh probe: \(reason?.rawValue ?? "available", privacy: .public)")
+        if let host = catalog[projection.host.id] {
+            moshFastPath.availability.record(
+                result.isAvailable ? .available : .unavailable, reason: reason,
+                for: host, network: network)
         }
-        return available
+        return MoshProbeAnswer(available: result.isAvailable, reason: reason)
     }
 
     /// The connect-time half of the Host's mosh availability, once per
@@ -216,17 +245,19 @@ struct MoshProbeOutcome: Equatable {
         guard projection === moshProjection(on: hostID),
             !moshEligibility.isSettled(hostID, generation: generation)
         else { return }
-        let remembered = rememberedMoshOutcome(for: hostID).map { $0 == .available }
+        let remembered = rememberedMoshOutcome(for: hostID)
         let canProbe = projection.status == .connected && !projection.isAwaitingSnapshot
             && !moshFastPath.standbys.hasAttachBootstrap(on: hostID)
         let event = MoshEligibilityMachine.Event.reconcile(
-            hostID, generation: generation, remembered: remembered, canProbe: canProbe)
+            hostID, generation: generation,
+            remembered: remembered.map { $0.outcome == .available }, canProbe: canProbe,
+            rememberedReason: remembered?.reason)
         for case .startProbe(_, .connect) in sendMosh(event) {
             startMoshProbe(on: hostID) { [weak self, weak projection] in
                 guard let self, let projection, moshProjection(on: hostID) === projection,
                     projection.transportGeneration == generation
                 else { return }
-                let available = await probeMosh(over: projection)
+                let answer = await probeMosh(over: projection)
                 // A nil answer no longer counts because the network changed
                 // (and maybe changed back inside the debounce): the machine
                 // gives the generation back so the next reconcile probes
@@ -234,8 +265,8 @@ struct MoshProbeOutcome: Equatable {
                 // cancelled it — a capsule re-probe, a new network — holds
                 // the claim now.
                 sendMosh(.connectProbeFinished(
-                    hostID, generation: generation, available: available,
-                    cancelled: Task.isCancelled))
+                    hostID, generation: generation, available: answer?.available,
+                    cancelled: Task.isCancelled, reason: answer?.reason))
             }
         }
     }

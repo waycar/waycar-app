@@ -1389,7 +1389,7 @@
         // Demo terminals are scripted fixture streams; there is no Host to
         // probe or bootstrap, so mosh reports unavailable and every attach
         // rides the SSH-shaped attachTerminal above.
-        func probeMoshServer() async throws -> Bool { false }
+        func probeMoshServer() async throws -> MoshProbeResult { .unavailable(.unsupported) }
         func runMoshBootstrap(_ request: TerminalAttachRequest) async throws -> MoshBootstrap {
             throw TransportError.channelFailed(detail: "mosh is not available in demo mode")
         }

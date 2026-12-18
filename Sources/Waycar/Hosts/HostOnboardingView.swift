@@ -350,35 +350,7 @@ struct HostOnboardingView: View {
 
             backendPreferencesSection
 
-            Section {
-                if let liveMoshState {
-                    HStack {
-                        Text("Current Connection")
-                        Spacer()
-                        MoshTransportBadge(state: liveMoshState)
-                    }
-                    if let reprobeLiveMosh {
-                        Button(action: reprobeLiveMosh) {
-                            Label("Retest and Upgrade Sessions", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .disabled(liveMoshState == .testing)
-                    }
-                }
-                moshSupportRow
-                Button {
-                    Task { await store.runMoshSupportCheck() }
-                } label: {
-                    Label("Test Mosh Support", systemImage: "bolt.horizontal")
-                }
-                .disabled(store.moshSupport == .testing)
-            } header: {
-                Text("Mosh")
-            } footer: {
-                Text(
-                    "Runs a real mosh handshake against this Host. Agent sessions "
-                        + "ride mosh when it passes, and fall back to SSH whenever "
-                        + "mosh fails.")
-            }
+            moshSection
 
             if let aiUsage {
                 AIUsageHostSettingsSection(store: aiUsage, hostID: store.host.id)
@@ -782,13 +754,62 @@ struct HostOnboardingView: View {
         }
     }
 
+    /// While the Console holds a live connection, its transport, why it is
+    /// SSH when it is, and the retest that upgrades its sessions; otherwise
+    /// this page's own handshake test over a connection of its own.
+    private var moshSection: some View {
+        Section {
+            if let liveMoshState {
+                HStack {
+                    Text("Current Connection")
+                    Spacer()
+                    MoshTransportBadge(state: liveMoshState)
+                }
+                if isLiveConnected, let explanation = MoshExplanation(state: liveMoshState) {
+                    MoshExplanationRow(explanation: explanation)
+                }
+                if let reprobeLiveMosh {
+                    Button(action: reprobeLiveMosh) {
+                        Label("Retest and Upgrade Sessions", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(liveMoshState == .testing)
+                }
+            }
+            if !isLiveConnected {
+                moshSupportRow
+                Button {
+                    Task { await store.runMoshSupportCheck() }
+                } label: {
+                    Label("Test Mosh Support", systemImage: "bolt.horizontal")
+                }
+                .disabled(store.moshSupport == .testing)
+            }
+        } header: {
+            Text("Mosh")
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(
+                    isLiveConnected
+                        ? "Agent sessions use mosh when it works, and SSH when it doesn't."
+                        : "Runs a real mosh handshake against this Host. Agent sessions "
+                            + "use mosh when it passes, and SSH when it doesn't.")
+                HelpLink(.moshNotConnecting)
+            }
+        }
+    }
+
+    /// The Console's connection is up, so its retest can answer for it.
+    private var isLiveConnected: Bool {
+        liveMoshState != nil && reprobeLiveMosh != nil && connectionStatus == .connected
+    }
+
     /// Tap-to-test row for the mosh handshake proof on this Host.
     @ViewBuilder
     private var moshSupportRow: some View {
         switch store.moshSupport {
         case .idle:
             Label(
-                "Not tested — sessions use SSH until mosh passes the handshake",
+                "Not tested yet. Sessions use SSH until mosh passes.",
                 systemImage: "circle.dashed")
                 .foregroundStyle(.secondary)
         case .testing:
@@ -797,15 +818,22 @@ struct HostOnboardingView: View {
                 Text("Running mosh handshake…")
             }
         case .available:
-            Label("Mosh supported — agent sessions ride mosh UDP", systemImage: "checkmark.circle.fill")
+            Label("Mosh works on this Host. Agent sessions use it.", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .unavailable(let reason):
+        case .unavailable(let reason, let detail):
             VStack(alignment: .leading, spacing: 4) {
-                Label(
-                    "Mosh handshake failed — sessions will use SSH",
-                    systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                Text(reason)
+                MoshExplanationRow(explanation: MoshExplanation(reason))
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .couldNotTest(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Couldn't run the mosh test.", systemImage: "minus.circle")
+                    .foregroundStyle(.secondary)
+                Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

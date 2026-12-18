@@ -651,6 +651,34 @@ struct MoshAvailabilityPerNetworkTests {
         await flow.tearDown()
     }
 
+    /// Why mosh did not work is remembered with the outcome: after a
+    /// relaunch the Host still says why it is on SSH, with no probe; a
+    /// probe that finds out says why too, and remembers it.
+    @Test func theReasonForSSHIsRememberedForTheNetwork() async throws {
+        let availability = MoshAvailabilityStore()
+        let host = Host.fixture()
+        let probed = ScriptedTransport(snapshot: oneAgent)
+        await probed.setMoshProbeResult(.unavailable(.noUTF8Locale))
+        let first = MoshFlowFixture(host: host, transports: [probed], availability: availability)
+        first.path.read(ScriptedNetworkPathSource.home)
+        try await first.start()
+        try await pollUntil("the probe's reason should land") {
+            first.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale)
+        }
+        #expect(availability.unavailableReason(for: host, network: homeNetwork) == .noUTF8Locale)
+        await first.console.suspend()
+
+        let next = ScriptedTransport(snapshot: oneAgent)
+        let relaunched = MoshFlowFixture(host: host, transports: [next], availability: availability)
+        relaunched.path.read(ScriptedNetworkPathSource.home)
+        try await relaunched.start()
+        try await pollUntil("the remembered reason should answer") {
+            relaunched.console.moshCapsuleState(for: host.id) == .unavailable(.noUTF8Locale)
+        }
+        #expect(await next.moshProbeCount == 0)
+        await relaunched.tearDown()
+    }
+
     /// With nothing remembered, the probe waits for the connection's first
     /// snapshot.
     @Test func theProbeWaitsForTheFirstSnapshot() async throws {
@@ -1061,10 +1089,13 @@ struct MoshFastPathEdgeTests {
         let generation = flow.console.hostConnectionGenerations[flow.host.id] ?? 0
         #expect(availability.outcome(for: flow.host, network: homeNetwork) == .available)
         #expect(!flow.console.moshAvailability(for: flow.host.id, generation: generation))
-        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable)
+        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable(nil))
 
         flow.console.recordMoshOutcome(.unavailable, for: flow.host.id, on: flow.fastPath.currentNetwork)
         #expect(flow.console.moshProbe(for: flow.host.id)?.available == false)
+        // A fresh server's silence means UDP does not get through.
+        #expect(flow.console.moshCapsuleState(for: flow.host.id) == .unavailable(.udpBlocked))
+        #expect(availability.unavailableReason(for: flow.host, network: homeNetwork) == .udpBlocked)
         await flow.tearDown()
     }
 
@@ -1275,7 +1306,7 @@ struct MoshAttachE2ETests {
         let fixture = try #require(MoshAttachE2EEnvironment.current)
         let transport = try await WaycarSSHTransport.connect(settings: fixture.settings())
         do {
-            #expect(try await transport.probeMoshServer())
+            #expect(try await transport.probeMoshServer() == .available)
             let bootstrap = try await transport.runMoshBootstrap(
                 TerminalAttachRequest(
                     target: .agentPane(fixture.paneID), takeover: true, cols: 80, rows: 24))
