@@ -3554,6 +3554,18 @@ final class ConsoleStore {
         !agent.backend.hasTerminal || chatMode.isChatMode(agent)
     }
 
+    /// A tap opening `id`: its terminal starts attaching now, while SwiftUI
+    /// builds the detail, which then shows the same Attach
+    /// (`AgentTerminalCache.prepare`). Nothing for a Chat Mode Agent, whose
+    /// detail opens no Attach.
+    func prepareAgentTerminal(
+        _ id: ConsoleAgent.ID,
+        windowLayout: @escaping @MainActor () -> TerminalGridSizeMemory.Layout? = { nil }
+    ) {
+        guard let agent = listedAgent(id), !isChatMode(agent) else { return }
+        agentTerminals.prepare(agent: agent, console: self, windowLayout: windowLayout)
+    }
+
     /// Records a Chat Mode launch that just started: locally at once, so
     /// the Chat view shows before the Host lists the marker, then as the
     /// Host's Chat Marker for every other device and the plugin. A failed

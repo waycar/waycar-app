@@ -698,7 +698,13 @@ struct ConsoleView: View {
     private func selectAgent(_ id: ConsoleAgent.ID) {
         // Re-picking the open Agent leaves the path as it is, so the path's
         // own handler never sees it; it still closes the pushed portrait list.
-        if id == notificationRouter.path.last { splitVisibility.agentDidOpen() }
+        if id == notificationRouter.path.last {
+            splitVisibility.agentDidOpen()
+        } else if (sceneRouting?.terminalAccess(for: id.hostID) ?? .holds) == .holds {
+            console.prepareAgentTerminal(id, windowLayout: { [weak sceneWindow] in
+                sceneWindow?.window.map(TerminalGridSizeMemory.layout(of:))
+            })
+        }
         changeSelection {
             notificationRouter.path = [id]
         }
