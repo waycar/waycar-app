@@ -85,7 +85,7 @@ struct AgentTerminalTapPreparationTests {
         #expect(ContinuousClock.now - started < .waitCeiling, "the request ended the wait, not its bound")
         #expect(attach.terminalStatus == .connecting, "and the attach is not open yet")
         #expect(!(await fixture.transport.hasLiveAttachSession))
-        await opening.waitForEntry()
+        try await waitUntil("the attach should reach the Host") { await opening.entryCount == 1 }
         await opening.open()
         await fixture.tearDown()
     }
@@ -122,9 +122,13 @@ struct AgentTerminalTapPreparationTests {
     @Test func aFiredSignalReleasesEveryWaiterAndLaterOnes() async {
         let signal = TransportRequestSignal()
         let started = ContinuousClock.now
-        let waiting = Task { await signal.wait(within: .waitCeiling) }
-        signal.fire()
-        await waiting.value
+        // Fired off the main actor once the waiter below is registered, as
+        // the runner fires it.
+        Task.detached {
+            try? await Task.sleep(for: .milliseconds(20))
+            signal.fire()
+        }
+        await signal.wait(within: .waitCeiling)
         await signal.wait(within: .waitCeiling)
         #expect(
             ContinuousClock.now - started < .waitCeiling,
@@ -133,12 +137,15 @@ struct AgentTerminalTapPreparationTests {
 
     @Test func aCancelledWaitReturnsAndLeavesTheSignalUsable() async {
         let signal = TransportRequestSignal()
-        let waiting = Task { await signal.wait(within: .waitCeiling) }
-        waiting.cancel()
         let started = ContinuousClock.now
+        let waiting = Task.detached { await signal.wait(within: .waitCeiling) }
+        try? await Task.sleep(for: .milliseconds(20))
+        waiting.cancel()
         await waiting.value
-        #expect(ContinuousClock.now - started < .waitCeiling, "cancelling ends the wait")
+        #expect(ContinuousClock.now - started < .waitCeiling, "cancelling a registered wait ends it")
         signal.fire()
+        await signal.wait(within: .waitCeiling)
+        #expect(ContinuousClock.now - started < .waitCeiling, "and the signal still fires")
     }
 
     @Test func theDetailShowsTheTappedAttachBuiltOnce() async throws {
