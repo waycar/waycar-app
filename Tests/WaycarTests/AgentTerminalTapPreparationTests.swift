@@ -66,6 +66,46 @@ struct AgentTerminalTapPreparationTests {
         await fixture.tearDown()
     }
 
+    /// The tap builds the screen once the first request is out, not once
+    /// the attach is open: the Host answers while SwiftUI draws.
+    @Test func theTapsWaitEndsWhenTheFirstRequestLeaves() async throws {
+        let fixture = try await makeFixture()
+        let layout = layout
+        fixture.grid.record(cols: 80, rows: 24, for: layout)
+        let opening = ScriptedTransportCallGate()
+        await fixture.transport.gateNextAttach(using: opening)
+
+        let attach = try #require(
+            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        await attach.awaitTransportRequest(within: .waitCeiling)
+
+        #expect(await opening.entryCount == 1, "the request is out")
+        #expect(attach.terminalStatus == .connecting, "and the attach not open yet")
+        await opening.open()
+        await fixture.tearDown()
+    }
+
+    @Test func aHeldLiveTerminalNeedsNoWait() async throws {
+        let fixture = try await makeFixture()
+        let layout = layout
+        fixture.grid.record(cols: 80, rows: 24, for: layout)
+        let attach = try #require(
+            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        try await waitUntil("the attach should be open") { await fixture.transport.hasLiveAttachSession }
+        #expect(await fixture.transport.emitAttachOutput(Data("frame".utf8)))
+        try await waitUntil("the terminal should go live") { attach.terminalStatus == .live }
+
+        let again = try #require(
+            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        let started = ContinuousClock.now
+        await again.awaitTransportRequest(within: .seconds(5))
+
+        #expect(again === attach, "the held Attach, not a new one")
+        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(await fixture.transport.attachRequests.count == 1)
+        await fixture.tearDown()
+    }
+
     @Test func theDetailShowsTheTappedAttachBuiltOnce() async throws {
         let fixture = try await makeFixture()
         let window = try await makeTestWindow(
