@@ -128,11 +128,14 @@ struct AgentDetailView: View {
         if !isLinkedTerminal && console.isChatMode(agent) {
             _attach = State(initialValue: nil)
             _transcript = State(initialValue: console.makeChatTranscriptStore(for: agent))
-        } else if attachStore == nil, let held = console.agentTerminals.idleEntry(for: agent) {
+        } else if attachStore == nil, isOnStage(),
+            let held = console.agentTerminals.idleEntry(for: agent)
+        {
             // The tap already started this Attach, or it is held from a
             // recent visit: built around it once, the screen needs no
             // placeholder store, whose Ghostty surface the swap on appear
-            // would throw away (#314424). The appear claims it.
+            // would throw away (#314424). The appear claims it. A window
+            // that does not hold the Host's channel keeps the placeholder.
             _attach = State(initialValue: held.attach)
             _retainedAgent = State(initialValue: held)
             _transcript = State(initialValue: nil)
@@ -309,7 +312,13 @@ struct AgentDetailView: View {
 
     private func prepareRetainedAgent() {
         guard permitsRetention, isOnStage(), let current = attach else { return }
-        if let retainedAgent, retainedAgent.isRetained, retainedAgent.isOwned(by: retentionOwnerID) {
+        // An entry this screen adopted at init but does not own yet (the tap
+        // held it idle) is claimed through `acquire` below; one another
+        // screen shows is left to it, as before.
+        if let retainedAgent, retainedAgent.isRetained,
+            retainedAgent.isOwned(by: retentionOwnerID)
+                || console.agentTerminals.idleEntry(for: agent) !== retainedAgent
+        {
             console.agentTerminals.activate(retainedAgent, ownerID: retentionOwnerID, isPresented: { isOnStage() })
             return
         }

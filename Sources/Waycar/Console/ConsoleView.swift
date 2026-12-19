@@ -722,10 +722,14 @@ struct ConsoleView: View {
             console.hostStatuses[id.hostID] == .connected
         {
             pendingAgentOpen = id
+            let pathAtTap = notificationRouter.path
             Task { @MainActor in
                 await attach.awaitTransportRequest(within: Self.tapRequestHeadStart)
+                // A later pick, a cleared selection or a deep link that
+                // moved the path meanwhile wins over this tap.
                 guard pendingAgentOpen == id else { return }
                 pendingAgentOpen = nil
+                guard notificationRouter.path == pathAtTap else { return }
                 changeSelection {
                     notificationRouter.path = [id]
                 }

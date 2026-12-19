@@ -79,10 +79,13 @@ struct AgentTerminalTapPreparationTests {
 
         let prepared = fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
         let attach = try #require(prepared)
+        let started = ContinuousClock.now
         await attach.awaitTransportRequest(within: .waitCeiling)
 
-        #expect(await opening.entryCount == 1, "the request is out")
-        #expect(attach.terminalStatus == .connecting, "and the attach not open yet")
+        #expect(ContinuousClock.now - started < .waitCeiling, "the request ended the wait, not its bound")
+        #expect(attach.terminalStatus == .connecting, "and the attach is not open yet")
+        #expect(!(await fixture.transport.hasLiveAttachSession))
+        await opening.waitForEntry()
         await opening.open()
         await fixture.tearDown()
     }
@@ -100,12 +103,42 @@ struct AgentTerminalTapPreparationTests {
         let preparedAgain = fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
         let again = try #require(preparedAgain)
         let started = ContinuousClock.now
-        await again.awaitTransportRequest(within: .seconds(5))
+        await again.awaitTransportRequest(within: .waitCeiling)
 
         #expect(again === attach, "the held Attach, not a new one")
-        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(ContinuousClock.now - started < .waitCeiling, "no request to wait for")
         #expect(await fixture.transport.attachRequests.count == 1)
         await fixture.tearDown()
+    }
+
+    /// A Host that never answers costs the tap no more than its bound.
+    @Test func theWaitIsBounded() async {
+        let signal = TransportRequestSignal()
+        let started = ContinuousClock.now
+        await signal.wait(within: .milliseconds(20))
+        #expect(ContinuousClock.now - started >= .milliseconds(20), "returned on its bound, unfired")
+    }
+
+    @Test func aFiredSignalReleasesEveryWaiterAndLaterOnes() async {
+        let signal = TransportRequestSignal()
+        let started = ContinuousClock.now
+        let waiting = Task { await signal.wait(within: .waitCeiling) }
+        signal.fire()
+        await waiting.value
+        await signal.wait(within: .waitCeiling)
+        #expect(
+            ContinuousClock.now - started < .waitCeiling,
+            "the fire released the waiting one, and a wait after it returns at once")
+    }
+
+    @Test func aCancelledWaitReturnsAndLeavesTheSignalUsable() async {
+        let signal = TransportRequestSignal()
+        let waiting = Task { await signal.wait(within: .waitCeiling) }
+        waiting.cancel()
+        let started = ContinuousClock.now
+        await waiting.value
+        #expect(ContinuousClock.now - started < .waitCeiling, "cancelling ends the wait")
+        signal.fire()
     }
 
     @Test func theDetailShowsTheTappedAttachBuiltOnce() async throws {
