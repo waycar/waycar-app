@@ -230,6 +230,12 @@ final class AgentAttachStore {
         terminal.surfaceID
     }
 
+    /// Returns once the terminal's opening run has sent its first request to
+    /// the Host, or after `timeout`; at once when none is opening (#314424).
+    func awaitTransportRequest(within timeout: Duration) async {
+        await terminal.awaitTransportRequest(within: timeout)
+    }
+
     /// What the screen should say about the terminal.
     ///
     /// A stopped terminal on a screen that has *not* left is one `rejoin()` is

@@ -3554,16 +3554,17 @@ final class ConsoleStore {
         !agent.backend.hasTerminal || chatMode.isChatMode(agent)
     }
 
-    /// A tap opening `id`: its terminal starts attaching now, while SwiftUI
+    /// A tap opening `id`: its terminal starts attaching now, before SwiftUI
     /// builds the detail, which then shows the same Attach
-    /// (`AgentTerminalCache.prepare`). Nothing for a Chat Mode Agent, whose
-    /// detail opens no Attach.
+    /// (`AgentTerminalCache.prepare`). Returns that Attach, or nil for a
+    /// Chat Mode Agent, whose detail opens no Attach.
+    @discardableResult
     func prepareAgentTerminal(
         _ id: ConsoleAgent.ID,
         windowLayout: @escaping @MainActor () -> TerminalGridSizeMemory.Layout? = { nil }
-    ) {
-        guard let agent = listedAgent(id), !isChatMode(agent) else { return }
-        agentTerminals.prepare(agent: agent, console: self, windowLayout: windowLayout)
+    ) -> AgentAttachStore? {
+        guard let agent = listedAgent(id), !isChatMode(agent) else { return nil }
+        return agentTerminals.prepare(agent: agent, console: self, windowLayout: windowLayout)?.attach
     }
 
     /// Records a Chat Mode launch that just started: locally at once, so
