@@ -714,7 +714,8 @@ struct ConsoleView: View {
         // SwiftUI builds the detail: the build holds the main thread, which
         // the attach's path to the Host needs too, so the Host now works
         // while the screen draws (#314424).
-        if (sceneRouting?.terminalAccess(for: id.hostID) ?? .holds) == .holds,
+        if let listed = console.listedAgent(id),
+            listed.backend.terminalAccess(sceneRouting?.terminalAccess(for: id.hostID) ?? .holds) == .holds,
             let attach = console.prepareAgentTerminal(id, windowLayout: { [weak sceneWindow] in
                 sceneWindow?.window.map(TerminalGridSizeMemory.layout(of:))
             }),
