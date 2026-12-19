@@ -16,6 +16,7 @@ struct AgentTerminalTapPreparationTests {
     private let layout = TerminalGridSizeMemory.Layout(
         horizontalSizeClass: 1, verticalSizeClass: 2, width: 402, height: 874, fontSize: 13)
 
+    @MainActor
     private struct Fixture {
         let console: ConsoleStore
         let transport: ScriptedTransport
@@ -58,7 +59,8 @@ struct AgentTerminalTapPreparationTests {
         try await waitUntil("the tap should open the attach") {
             await fixture.transport.attachRequests.count == 1
         }
-        let request = try #require(await fixture.transport.attachRequests.first)
+        let requests = await fixture.transport.attachRequests
+        let request = try #require(requests.first)
         #expect((request.cols, request.rows) == (80, 24), "on the grid this layout last had")
         #expect(
             fixture.console.agentTerminals.idleEntry(for: fixture.agent) != nil,
@@ -75,8 +77,8 @@ struct AgentTerminalTapPreparationTests {
         let opening = ScriptedTransportCallGate()
         await fixture.transport.gateNextAttach(using: opening)
 
-        let attach = try #require(
-            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        let prepared = fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
+        let attach = try #require(prepared)
         await attach.awaitTransportRequest(within: .waitCeiling)
 
         #expect(await opening.entryCount == 1, "the request is out")
@@ -89,14 +91,14 @@ struct AgentTerminalTapPreparationTests {
         let fixture = try await makeFixture()
         let layout = layout
         fixture.grid.record(cols: 80, rows: 24, for: layout)
-        let attach = try #require(
-            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        let prepared = fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
+        let attach = try #require(prepared)
         try await waitUntil("the attach should be open") { await fixture.transport.hasLiveAttachSession }
         #expect(await fixture.transport.emitAttachOutput(Data("frame".utf8)))
         try await waitUntil("the terminal should go live") { attach.terminalStatus == .live }
 
-        let again = try #require(
-            fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout }))
+        let preparedAgain = fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
+        let again = try #require(preparedAgain)
         let started = ContinuousClock.now
         await again.awaitTransportRequest(within: .seconds(5))
 
@@ -121,7 +123,8 @@ struct AgentTerminalTapPreparationTests {
         }
         do {
             fixture.console.prepareAgentTerminal(fixture.agent.id, windowLayout: { layout })
-            let held = try #require(fixture.console.agentTerminals.idleEntry(for: fixture.agent))
+            let idle = fixture.console.agentTerminals.idleEntry(for: fixture.agent)
+            let held = try #require(idle)
 
             let controller = UIHostingController(rootView: detail(for: fixture, in: reference))
             window.rootViewController = controller
