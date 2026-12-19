@@ -13,6 +13,9 @@ Entries reference the issue that motivated them.
 
 ### Changed
 
+- Agents open faster. Waycar starts connecting to an Agent's terminal the
+  moment you tap it, while the screen is still drawing. Before, it waited
+  for the screen first.
 - A Host's page now says why it uses SSH instead of mosh, for example
   "Mosh isn't installed on this Host." Below it is one line on how to fix
   it, and Learn More opens the help page.

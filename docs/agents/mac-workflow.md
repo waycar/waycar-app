@@ -212,7 +212,12 @@ the clone.
    - **iPad:** use the same command with `name=iPad Pro 13-inch (M5)` and the
      iPad's OS. `make test-ipad` runs all of `make test`, including WaycarSSH
      and SwiftMosh. A `SIM_DESTINATION` you set replaces its iPad, so give it
-     the iPad destination too.
+     the iPad destination too. Its unit-test host runs full screen (the scene
+     stays 1032×1376; `UIWindowScene.sizeRestrictions` changes nothing), so a
+     narrow-window bug cannot be reproduced there: inject its notification
+     sequence instead.
+   - **Logs:** `mac_run`'s full log is local (`/tmp/mac-run-logs/<run>.log`),
+     and `NSLog` cuts a line at about 1 KB, so log one value per line.
    - **iPhone, then iPad:** run `make sim-release` between the two runs. Never
      hold one simulator while you wait in line for the other.
    - **Two devices in one run:** `make test-app` leases only
