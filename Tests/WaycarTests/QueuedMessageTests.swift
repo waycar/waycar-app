@@ -879,7 +879,7 @@ struct QueuedMessageTests {
         #expect(composer.tray.items.first?.status.isStaging == true)
         composer.replaceDraft(with: "see attached")
         #expect(composer.canSend)
-        #expect(composer.queuedTrayNote == "Sends when the upload finishes")
+        #expect(composer.queuedTrayNote == "Sends once uploaded")
 
         #expect(await composer.send() == .queued)
         #expect(composer.tray.isEmpty)

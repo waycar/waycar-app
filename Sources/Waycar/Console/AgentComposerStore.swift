@@ -373,7 +373,7 @@ final class AgentComposerStore: ComposerTrayLifecycle {
     /// Composer's footer; nil when Send would not queue it.
     var queuedTrayNote: String? {
         guard canQueueTray else { return nil }
-        return isHostReachable ? "Sends when the upload finishes" : "Sends when the Host reconnects"
+        return isHostReachable ? "Sends once uploaded" : "Sends when the Host reconnects"
     }
 
     /// VoiceOver hint for the Send button. A waiting tray disables Send.
