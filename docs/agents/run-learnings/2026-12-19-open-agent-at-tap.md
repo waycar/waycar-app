@@ -26,3 +26,8 @@
 - **Watch out:** `make install` to a phone on Wi-Fi fails at the very end
   when the phone sleeps during the ~4 min build ("not currently
   reachable"); open a session so a retry rebuilds incrementally.
+- **Broke:** two tests of a waiter slept 20 ms "until it registers"; the
+  PR review showed they could fire or cancel before registration and miss
+  the cleanup they named. Expose a count of registered waiters, wait for it
+  with `waitUntil`, and prove the test with a throwaway mutation (cancel
+  that leaves its waiter registered).
