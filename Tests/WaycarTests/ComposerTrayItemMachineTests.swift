@@ -72,8 +72,9 @@ struct ComposerTrayItemMachineTests {
         var machine = queued()
         #expect(machine.handle(.take) == [])
         #expect(machine.state == .removed)
+        // The queue uploads its own copy, so the tray's upload stops.
         machine = staging()
-        #expect(machine.handle(.take) == [])
+        #expect(machine.handle(.take) == [.cancel(1)])
         #expect(machine.state == .removed)
         machine = failed()
         #expect(machine.handle(.take) == [.dismiss(1)])

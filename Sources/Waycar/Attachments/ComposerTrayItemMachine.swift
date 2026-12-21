@@ -30,7 +30,8 @@ struct ComposerTrayItemMachine: StateMachine {
         case bindingChanged(stoppedMessage: String)
         case remove
         /// Taking into the queue hands over the source; unlike Remove it
-        /// does not discard its local copy.
+        /// does not discard its local copy. An upload in flight stops: the
+        /// queue uploads its own copy.
         case take
     }
 
@@ -83,7 +84,10 @@ struct ComposerTrayItemMachine: StateMachine {
         case (.failed(_, _, _, let operation), .take):
             state = .removed
             return operation.map { [.dismiss($0)] } ?? []
-        case (.queued, .take), (.staging, .take), (.ready, .take), (.ready, .remove):
+        case (.staging(_, let operation), .take):
+            state = .removed
+            return [.cancel(operation)]
+        case (.queued, .take), (.ready, .take), (.ready, .remove):
             state = .removed
             return []
         case (.queued, _), (.staging, _), (.failed, _), (.ready, _), (.removed, _):

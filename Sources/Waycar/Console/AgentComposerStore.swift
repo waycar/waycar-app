@@ -21,7 +21,9 @@ struct ComposerOutbox {
         @Sendable (ComposerStagingStore.Source, _ directory: URL) async throws
         -> QueuedMessage.Attachment
     typealias Upload =
-        @Sendable (QueuedMessage.Attachment, _ fileURL: URL) async throws -> String
+        @Sendable (
+            QueuedMessage.Attachment, _ fileURL: URL, AttachmentStageProgressReporter
+        ) async throws -> String
 
     let hostID: Host.ID
     let store: QueuedMessageStore
@@ -89,6 +91,9 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         /// yet: their prepared copies, still in the launch's directory, for
         /// Retry to keep them again and Edit Draft to put them in the tray.
         fileprivate var launchCopies: LaunchCopies? = nil
+        /// While it goes out from the queue and its attachments upload: the
+        /// share of their bytes on the Host so far, 0 to 1.
+        fileprivate(set) var uploadProgress: Double? = nil
 
         /// Cancel and Edit Draft apply: it waits, and its record is complete.
         var isWaiting: Bool {
@@ -344,10 +349,10 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         sendDrain(.cancel)
     }
 
-    /// Send needs typed text or a tray item to deliver, and no tray item
-    /// still queued, staging, or failed. Images alone may be sent. With the
-    /// Host offline, items that are waiting or failed for want of it do not
-    /// hold Send: the message queues with them (`canQueueTray`).
+    /// Send needs typed text or a tray item to deliver. Images alone may be
+    /// sent. With an outbox, items still waiting, uploading, or failed in a
+    /// way a retry cures do not hold Send: the message queues with them
+    /// (`canQueueTray`). Without one (a shell), Send waits for every item.
     var canSend: Bool {
         guard !isQueueCancelled, !isLaunchStarting, !isWaitingOnTray else { return false }
         return draft.contains(where: { !$0.isWhitespace }) || tray.hasReadyItems
@@ -358,16 +363,27 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         tray.blocksSend && !canQueueTray
     }
 
-    /// Send would queue the tray as it is: the Host is offline, so its
-    /// unready items wait in the Queued Message and upload on reconnect.
+    /// Send would queue the tray as it is: its unready items go into the
+    /// Queued Message, which uploads them, in order, before its prompt.
     var canQueueTray: Bool {
-        outbox != nil && (holdingForLaunch != nil || !isHostReachable) && tray.canQueueUnreadyItems
+        outbox != nil && tray.canQueueUnreadyItems
+    }
+
+    /// What Send does with the tray when it would queue it, for the
+    /// Composer's footer; nil when Send would not queue it.
+    var queuedTrayNote: String? {
+        guard canQueueTray else { return nil }
+        return isHostReachable ? "Sends when the upload finishes" : "Sends when the Host reconnects"
     }
 
     /// VoiceOver hint for the Send button. A waiting tray disables Send.
     var sendAccessibilityHint: String {
         if isWaitingOnTray, let hint = tray.sendHint { return hint }
-        if canQueueTray { return "Queues the message and sends it when the Host reconnects" }
+        if canQueueTray {
+            return isHostReachable
+                ? "Queues the message and sends it when the upload finishes"
+                : "Queues the message and sends it when the Host reconnects"
+        }
         return deliversToAgent
             ? "Delivers the complete draft to the Agent"
             : "Runs the complete draft in the terminal"
@@ -497,9 +513,10 @@ final class AgentComposerStore: ComposerTrayLifecycle {
     }
 
     /// Delivers the typed draft with the tray's ready Host paths appended,
-    /// then clears both. With the Host offline and items that could not
-    /// upload, the whole tray goes into a Queued Message instead, its
-    /// unready items copied onto the device to upload on reconnect.
+    /// then clears both. With items not uploaded yet (still uploading, or
+    /// waiting for the Host), the whole tray goes into a Queued Message
+    /// instead, its unready items copied onto the device to upload before
+    /// the prompt goes out.
     @discardableResult
     func send() async -> SendResult {
         guard canSend else { return .ignored }
@@ -913,8 +930,9 @@ final class AgentComposerStore: ComposerTrayLifecycle {
             case .agentPrompt(let prompt) = delivery
         else { return .settled }
         if drainStopped { return .settled }
-        // herdr would refuse it, and typing into a question is the user's call.
-        guard agentStatus != .blocked else { return .waitsForAgent }
+        // herdr would refuse it, and typing into a question is the user's
+        // call. Attachments still upload meanwhile, below.
+        if agentStatus == .blocked, record.isUploaded { return .waitsForAgent }
         let current = outbox.identity()
         if awaitsLaunch(messages[index], current: current) { return .waitsForLaunch }
         guard let current else {
@@ -925,38 +943,26 @@ final class AgentComposerStore: ComposerTrayLifecycle {
             messages[index].state = .held(Self.agentChangedMessage)
             return .settled
         }
-        messages[index].agentWasWorkingAtSend = agentStatus == .working
-        messages[index].statusRevisionAtSend = statusRevision
-        messages[index].observedWorkingAfterSend = false
-        messages[index].tracksAgentProgress = deliversToAgent
-        messages[index].state = .sending
-        noteQueueChange()
-        for position in record.attachments.indices
-        where record.attachments[position].hostPath == nil {
-            let attachment = record.attachments[position]
-            guard let fileURL = outbox.store.fileURL(of: attachment, in: record) else {
-                return failQueued(id, record: record, message: Self.attachmentMissingMessage)
+        if !record.isUploaded {
+            messages[index].state = .sending
+            noteQueueChange()
+            if let step = await uploadAttachments(id, record: &record, outbox: outbox) {
+                return step
             }
-            do {
-                let path = try await outbox.upload(attachment, fileURL)
-                if drainStopped { return .settled }
-                record.attachments[position].hostPath = path
-                record.attachments[position].localFileName = nil
-                // The record names the Host path before the copy goes, so a
-                // kill in between never loses an upload that landed.
-                if (try? outbox.store.save(record)) != nil {
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
-                updateQueued(id, record: record)
-            } catch {
-                if drainStopped { return .settled }
-                guard Self.uploadMayRetry(error) else {
-                    return failQueued(id, record: record, message: Self.uploadFailedMessage)
-                }
+            // Uploaded while the Agent asked a question: the prompt waits
+            // for the answer, its files already on the Host.
+            if agentStatus == .blocked {
                 requeue(id, record: record)
-                return .notSent
+                return .waitsForAgent
             }
         }
+        guard let sendingIndex = messages.firstIndex(where: { $0.id == id }) else { return .settled }
+        messages[sendingIndex].agentWasWorkingAtSend = agentStatus == .working
+        messages[sendingIndex].statusRevisionAtSend = statusRevision
+        messages[sendingIndex].observedWorkingAfterSend = false
+        messages[sendingIndex].tracksAgentProgress = deliversToAgent
+        messages[sendingIndex].state = .sending
+        noteQueueChange()
         guard outbox.mayDrain() else {
             requeue(id, record: record)
             return .notSent
@@ -1037,6 +1043,75 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         return .settled
     }
 
+    /// Uploads the record's attachments that are not on the Host yet, in
+    /// order, keeping the message's `uploadProgress` current. Returns nil
+    /// once all are there, else how the drain step ended: an upload that may
+    /// work later puts the message back in the queue, any other fails it,
+    /// its record and copies kept for Retry.
+    private func uploadAttachments(
+        _ id: Message.ID, record: inout QueuedMessage, outbox: ComposerOutbox
+    ) async -> DrainStep? {
+        let pending = record.attachments.indices.filter { record.attachments[$0].hostPath == nil }
+        let total = pending.reduce(Int64(0)) { $0 + max(0, record.attachments[$1].byteCount) }
+        var uploaded: Int64 = 0
+        setUploadProgress(id, 0)
+        defer { setUploadProgress(id, nil) }
+        for position in pending {
+            let attachment = record.attachments[position]
+            guard let fileURL = outbox.store.fileURL(of: attachment, in: record) else {
+                return failQueued(id, record: record, message: Self.attachmentMissingMessage)
+            }
+            let before = uploaded
+            let size = max(0, attachment.byteCount)
+            let reporter = AttachmentStageProgressReporter { [weak self] progress in
+                await self?.noteUploadProgress(id, before: before, size: size, total: total, progress)
+            }
+            do {
+                let path = try await outbox.upload(attachment, fileURL, reporter)
+                if drainStopped { return .settled }
+                record.attachments[position].hostPath = path
+                record.attachments[position].localFileName = nil
+                // The record names the Host path before the copy goes, so a
+                // kill in between never loses an upload that landed.
+                if (try? outbox.store.save(record)) != nil {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+                updateQueued(id, record: record)
+            } catch {
+                if drainStopped { return .settled }
+                guard Self.uploadMayRetry(error) else {
+                    return failQueued(id, record: record, message: Self.uploadFailedMessage)
+                }
+                requeue(id, record: record)
+                return .notSent
+            }
+            uploaded += size
+            if total > 0 { setUploadProgress(id, Double(uploaded) / Double(total)) }
+        }
+        return nil
+    }
+
+    private func setUploadProgress(_ id: Message.ID, _ fraction: Double?) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].uploadProgress = fraction
+    }
+
+    /// One attachment's progress, as the share of all the message's bytes to
+    /// upload (`before` them already up, `size` this one's). Ignored once
+    /// the uploads are over: a late report must not bring the bar back.
+    private func noteUploadProgress(
+        _ id: Message.ID, before: Int64, size: Int64, total: Int64,
+        _ progress: AttachmentStageProgress
+    ) {
+        guard let index = messages.firstIndex(where: { $0.id == id }),
+            let current = messages[index].uploadProgress
+        else { return }
+        let fraction = total > 0
+            ? (Double(before) + progress.fractionCompleted * Double(size)) / Double(total)
+            : progress.fractionCompleted
+        messages[index].uploadProgress = max(current, min(1, fraction))
+    }
+
     /// A Send whose prompt never left the device, or one that must wait
     /// behind the queue: its record goes to disk and it waits its turn.
     /// After a failure the Host is likely away, so the next try waits out a
@@ -1113,10 +1188,11 @@ final class AgentComposerStore: ComposerTrayLifecycle {
         }
     }
 
-    /// Send with the Host offline and items that could not upload: the
-    /// message waits in the queue while its unready items are prepared into
-    /// its directory on the device, exactly as staging would prepare them.
-    /// One that cannot be prepared puts the whole send back in the draft.
+    /// Send with items not uploaded yet: the message waits in the queue
+    /// while its unready items are prepared into its directory on the
+    /// device, exactly as staging would prepare them, and the queue uploads
+    /// them before its prompt. An upload the tray had in flight stops. One
+    /// that cannot be prepared puts the whole send back in the draft.
     private func queueWithUnreadyItems(
         typed: String, taken: [ComposerTray.QueuedTake]
     ) async -> SendResult {

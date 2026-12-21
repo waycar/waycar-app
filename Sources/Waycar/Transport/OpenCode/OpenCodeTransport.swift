@@ -996,6 +996,14 @@ actor OpenCodeTransport: Transport {
         try await session.readPreviewFile(atPath: path, maxBytes: maxBytes)
     }
     func remoteMachineName() async throws -> String? { try await session.remoteMachineName() }
+    /// A message's images and files upload over the Host's SSH connection
+    /// (SFTP), as on any terminal Backend.
+    func stageImage(
+        _ image: PreparedImage, progress: @escaping @Sendable (AttachmentStageProgress) async -> Void
+    ) async throws -> StagedImage { try await session.stageImage(image, progress: progress) }
+    func stageFile(
+        _ file: PreparedFile, progress: @escaping @Sendable (AttachmentStageProgress) async -> Void
+    ) async throws -> StagedFile { try await session.stageFile(file, progress: progress) }
 
     // MARK: No terminal of its own
 

@@ -2948,9 +2948,10 @@ final class ConsoleStore {
             prepare: { source, directory in
                 try await QueuedMessage.Attachment.prepare(source, into: directory)
             },
-            upload: { attachment, fileURL in
+            upload: { attachment, fileURL, reporter in
                 try await QueuedMessage.Attachment.upload(
-                    attachment, from: fileURL, stageImage: stageImage, stageFile: stageFile)
+                    attachment, from: fileURL, stageImage: stageImage, stageFile: stageFile,
+                    reporter: reporter)
             },
             sleep: { [weak self] delay in
                 let sleep = await MainActor.run { self?.queueRetrySleep }
@@ -3051,7 +3052,7 @@ final class ConsoleStore {
                 hostID: launch.hostID, store: queuedMessageStore,
                 identity: { nil }, mayDrain: { false },
                 prepare: { try await QueuedMessage.Attachment.prepare($0, into: $1) },
-                upload: { _, _ in throw TransportError.cancelled },
+                upload: { _, _, _ in throw TransportError.cancelled },
                 sleep: { try await Task.sleep(for: $0) }, countDidChange: { _ in }),
             holdingForLaunch: identity
         ) { _ in throw TransportError.cancelled }

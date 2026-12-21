@@ -18,6 +18,8 @@ You can send photos and files from your phone to an agent. Waycar uploads each o
 
 Each item shows as a chip above your message, a thumbnail for images, with its upload progress. When you tap **Send**, Waycar adds their Host paths after your text. You can send images with no text at all.
 
+You don't have to wait for an upload to finish. Tap **Send** right away: the message waits as Queued and shows the upload's progress. It goes out as soon as the upload finishes, and messages you send after it wait their turn.
+
 You can also paste: copy a screenshot, photo or file, then touch and hold in the Composer and tap **Paste** (or press ⌘V on a keyboard). Images and files join the same row of chips; text pastes into your message as usual. On iPad, you can also drag images into the Composer.
 
 ## Manage what you attached
