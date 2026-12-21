@@ -73,6 +73,12 @@ final class TransportRequestSignal: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// The waits registered right now: what a test watches before it fires
+    /// or cancels one.
+    var waiterCount: Int {
+        state.withLock { $0.waiters.count }
+    }
+
     func fire() {
         let waiters = state.withLock { state in
             guard !state.fired else { return [CheckedContinuation<Void, Never>]() }

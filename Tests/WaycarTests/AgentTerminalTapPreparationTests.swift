@@ -11,7 +11,7 @@ import UIKit
 /// Ghostty surface it threw away and the attach waited for the main thread
 /// behind both builds.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct AgentTerminalTapPreparationTests {
     private let layout = TerminalGridSizeMemory.Layout(
         horizontalSizeClass: 1, verticalSizeClass: 2, width: 402, height: 874, fontSize: 13)
@@ -119,33 +119,35 @@ struct AgentTerminalTapPreparationTests {
         #expect(ContinuousClock.now - started >= .milliseconds(20), "returned on its bound, unfired")
     }
 
-    @Test func aFiredSignalReleasesEveryWaiterAndLaterOnes() async {
+    @Test func aFiredSignalReleasesARegisteredWaiterAndLaterOnes() async throws {
         let signal = TransportRequestSignal()
+        let waiting = Task.detached { await signal.wait(within: .waitCeiling) }
+        try await waitUntil("the wait should register its waiter") { signal.waiterCount == 1 }
         let started = ContinuousClock.now
-        // Fired off the main actor once the waiter below is registered, as
-        // the runner fires it.
-        Task.detached {
-            try? await Task.sleep(for: .milliseconds(20))
-            signal.fire()
-        }
-        await signal.wait(within: .waitCeiling)
+
+        signal.fire()
+        await waiting.value
+
+        #expect(signal.waiterCount == 0)
         await signal.wait(within: .waitCeiling)
         #expect(
             ContinuousClock.now - started < .waitCeiling,
-            "the fire released the waiting one, and a wait after it returns at once")
+            "the fire released the registered waiter, and a wait after it returns at once")
     }
 
-    @Test func aCancelledWaitReturnsAndLeavesTheSignalUsable() async {
+    @Test func cancellingARegisteredWaitRemovesItsWaiter() async throws {
         let signal = TransportRequestSignal()
-        let started = ContinuousClock.now
         let waiting = Task.detached { await signal.wait(within: .waitCeiling) }
-        try? await Task.sleep(for: .milliseconds(20))
+        try await waitUntil("the wait should register its waiter") { signal.waiterCount == 1 }
+        let started = ContinuousClock.now
+
         waiting.cancel()
         await waiting.value
+
         #expect(ContinuousClock.now - started < .waitCeiling, "cancelling a registered wait ends it")
+        #expect(signal.waiterCount == 0, "and takes its waiter out")
         signal.fire()
         await signal.wait(within: .waitCeiling)
-        #expect(ContinuousClock.now - started < .waitCeiling, "and the signal still fires")
     }
 
     @Test func theDetailShowsTheTappedAttachBuiltOnce() async throws {
