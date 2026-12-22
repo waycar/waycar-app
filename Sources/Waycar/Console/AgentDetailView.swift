@@ -128,6 +128,17 @@ struct AgentDetailView: View {
         if !isLinkedTerminal && console.isChatMode(agent) {
             _attach = State(initialValue: nil)
             _transcript = State(initialValue: console.makeChatTranscriptStore(for: agent))
+        } else if attachStore == nil, isOnStage(),
+            let held = console.agentTerminals.idleEntry(for: agent)
+        {
+            // The tap already started this Attach, or it is held from a
+            // recent visit: built around it once, the screen needs no
+            // placeholder store, whose Ghostty surface the swap on appear
+            // would throw away (#314424). The appear claims it. A window
+            // that does not hold the Host's channel keeps the placeholder.
+            _attach = State(initialValue: held.attach)
+            _retainedAgent = State(initialValue: held)
+            _transcript = State(initialValue: nil)
         } else {
             _attach = State(initialValue: attachStore ?? Self.makeAttach(
                 agent: agent, console: console, composer: composer,
@@ -301,7 +312,13 @@ struct AgentDetailView: View {
 
     private func prepareRetainedAgent() {
         guard permitsRetention, isOnStage(), let current = attach else { return }
-        if let retainedAgent, retainedAgent.isRetained {
+        // An entry this screen adopted at init but does not own yet (the tap
+        // held it idle) is claimed through `acquire` below; one another
+        // screen shows is left to it, as before.
+        if let retainedAgent, retainedAgent.isRetained,
+            retainedAgent.isOwned(by: retentionOwnerID)
+                || console.agentTerminals.idleEntry(for: agent) !== retainedAgent
+        {
             console.agentTerminals.activate(retainedAgent, ownerID: retentionOwnerID, isPresented: { isOnStage() })
             return
         }
@@ -313,6 +330,9 @@ struct AgentDetailView: View {
             },
             isPresented: { isOnStage() })
         retainedAgent = entry
+        // An entry adopted at init is claimed as the same store: nothing is
+        // rebuilt.
+        guard entry.attach !== current else { return }
         // The screen showing the old store is about to be rebuilt around the
         // new one; keep what it painted.
         lastFrame.surfaceWillRetire(current.terminalID)

@@ -284,7 +284,9 @@ When a coordinator splits one change across workers:
   main-actor race, release the awaited answer and ask for the competing
   step in the same main-actor job (`Task { gate.release(); await leave() }`):
   the released continuation is queued first. A gate whose `wait()` is
-  nonisolated resumes off the main actor, so its order is not fixed.
+  nonisolated resumes off the main actor, so its order is not fixed. Await
+  the work's own Task rather than polling for a state the next Console
+  rebuild undoes: under load the rebuild wins the race against the poll.
 - **Loop in fresh processes.** For a flaky suite, run it again and again with
   `scripts/run-app-simulator-tests.py … test-without-building`.
   `-test-iterations N` through `make test-app` repeats each Swift Testing

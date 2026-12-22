@@ -325,8 +325,10 @@ live connection and never queue.
 
 **Queued Message**:
 An Agent Composer message waiting on the phone because its Host could not
-take it: sent while the Host was not connected, or failed before its request
-was written (no connection, no channel). Ambiguous failures, where the
+take it: sent while the Host was not connected, sent while some of its Composer
+Tray items were still uploading or waiting to (the tray's own upload stops),
+or failed before its request was written (no connection, no channel).
+Ambiguous failures, where the
 request went out and the answer was lost, are never queued; they fail with
 Retry. A Queued Message keeps its text, its Composer Tray items (unready ones
 copied onto the phone and uploaded before the prompt), the Agent it was sent
@@ -337,7 +339,10 @@ connected and its rows verified; failures that left nothing on the Host retry
 with backoff while Waycar is in the foreground, and never expire. If a
 different Agent now runs in its pane, or none does (checked again right
 before the prompt, after the uploads), or none was listed when it was sent,
-it is **held**: only the user sends it anyway, edits it or deletes it.
+it is **held**: only the user sends it anyway, edits it or deletes it. Its
+uploads run even while the Agent is Blocked, so it goes out as soon as the
+Agent is answered; an upload the Host refuses fails it, with its copies kept
+for Retry or Edit Draft.
 Removing a Host, or changing its address or user, deletes its Queued
 Messages. Shell rows never queue. A launch's first message for an Agent
 kind with no first-message flag (GitHub Copilot CLI, for one), and the

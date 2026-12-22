@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// Throwaway diagnostic instrument (build 101): records every byte chunk
 /// fed into a terminal surface, tagged with surface, transport generation,
@@ -61,6 +62,60 @@ typealias TerminalSessionOperation =
 typealias TerminalSessionRunner =
     @Sendable (TerminalAttachRequest, TerminalSessionHandler) async throws -> Void
 
+/// Fires once a run's first request leaves for the Host, or once the run
+/// ends without one (#314424). The runner fires it off the main actor, so a
+/// tap can wait for it while the main thread is free, then build the screen.
+final class TransportRequestSignal: Sendable {
+    private struct State {
+        var fired = false
+        var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// The waits registered right now: what a test watches before it fires
+    /// or cancels one.
+    var waiterCount: Int {
+        state.withLock { $0.waiters.count }
+    }
+
+    func fire() {
+        let waiters = state.withLock { state in
+            guard !state.fired else { return [CheckedContinuation<Void, Never>]() }
+            state.fired = true
+            defer { state.waiters = [:] }
+            return Array(state.waiters.values)
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once fired, or after `timeout`, whichever comes first.
+    func wait(within timeout: Duration) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.waitFired() }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitFired() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                let resumesNow = state.withLock { state in
+                    if state.fired || Task.isCancelled { return true }
+                    state.waiters[id] = waiter
+                    return false
+                }
+                if resumesNow { waiter.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
+        }
+    }
+}
+
 /// How the attach channel was carried. Surfaces in the terminal chrome so
 /// the user can see whether a session is riding mosh UDP or plain SSH.
 enum TerminalSessionFlavor: String, Sendable {
@@ -82,6 +137,8 @@ typealias MoshInvalidation = @MainActor @Sendable (MoshInvalidationCause) async 
 
 struct TerminalSessionHandler: Sendable {
     private let operation: TerminalSessionOperation
+    /// Off the main actor on purpose: the tap waits on it (#314424).
+    private let requestStarting: @Sendable () -> Void
     private let transportReady: @MainActor @Sendable (UInt64, TerminalSessionFlavor) -> Void
     private let transportAcquired: @MainActor @Sendable (UInt64) -> Void
     private let routeResolved: @MainActor @Sendable (TerminalAttachRoute) -> Void
@@ -91,11 +148,13 @@ struct TerminalSessionHandler: Sendable {
 
 
     init(
+        requestStarting: @escaping @Sendable () -> Void = {},
         transportReady: @escaping @MainActor @Sendable (UInt64, TerminalSessionFlavor) -> Void = { _, _ in },
         transportAcquired: @escaping @MainActor @Sendable (UInt64) -> Void = { _ in },
         routeResolved: @escaping @MainActor @Sendable (TerminalAttachRoute) -> Void = { _ in },
         _ operation: @escaping TerminalSessionOperation
     ) {
+        self.requestStarting = requestStarting
         self.transportReady = transportReady
         self.transportAcquired = transportAcquired
         self.routeResolved = routeResolved
@@ -107,12 +166,14 @@ struct TerminalSessionHandler: Sendable {
 
     #if DEBUG
     init(
+        requestStarting: @escaping @Sendable () -> Void = {},
         transportReady: @escaping @MainActor @Sendable (UInt64, TerminalSessionFlavor) -> Void = { _, _ in },
         transportAcquired: @escaping @MainActor @Sendable (UInt64) -> Void = { _ in },
         routeResolved: @escaping @MainActor @Sendable (TerminalAttachRoute) -> Void = { _ in },
         traceEvents: AttachRestorationTraceEvents,
         _ operation: @escaping TerminalSessionOperation
     ) {
+        self.requestStarting = requestStarting
         self.transportReady = transportReady
         self.transportAcquired = transportAcquired
         self.routeResolved = routeResolved
@@ -120,6 +181,12 @@ struct TerminalSessionHandler: Sendable {
         self.operation = operation
     }
     #endif
+
+    /// The runner is about to send the attach's first request to the Host:
+    /// the PTY exec, the mosh bootstrap, or a standby's client start.
+    func transportRequestWillStart() {
+        requestStarting()
+    }
 
     @MainActor
     func transportDidBecomeReady(_ generation: UInt64, flavor: TerminalSessionFlavor = .ssh) {
@@ -336,6 +403,9 @@ final class AttachTerminalStore {
     private let blankFrameGrace: Duration
     /// The attach attempts and mosh losses the network telemetry counts.
     private let telemetry: TerminalAttachTelemetry?
+    /// The current run's first request, for a tap waiting to build the
+    /// screen until it is out (#314424).
+    @ObservationIgnored private var requestSignal = TransportRequestSignal()
     #if DEBUG
     private(set) var restorationTrace = AttachRestorationTrace()
 
@@ -435,6 +505,13 @@ final class AttachTerminalStore {
         restorationTrace.emit(.initialResize, generation: transportGeneration)
         #endif
         start()
+    }
+
+    /// Returns once the run under way has sent its first request to the Host
+    /// (or ended), or after `timeout`; at once when no run is opening.
+    func awaitTransportRequest(within timeout: Duration) async {
+        guard runTask != nil, status == .connecting else { return }
+        await requestSignal.wait(within: timeout)
     }
 
     /// The grid size this pipeline runs at, once one is known.
@@ -608,7 +685,9 @@ final class AttachTerminalStore {
             case .clearAcquired:
                 acquiredTransportGeneration = nil
             case .startRun:
-                runTask = Task { await self.run() }
+                let signal = TransportRequestSignal()
+                requestSignal = signal
+                runTask = Task { await self.run(signal) }
             case .sessionToken(let token):
                 sessionToken = token
             case .scheduleRestart(let cause):
@@ -644,8 +723,9 @@ final class AttachTerminalStore {
 
     /// One session lifetime: open at the current geometry, pump output until
     /// the stream ends, surface how it ended.
-    private func run() async {
+    private func run(_ signal: TransportRequestSignal) async {
         defer {
+            signal.fire()
             _ = runs.handle(.runFinished)
             runTask = nil
             runDidFinish(surfaceID)
@@ -682,6 +762,7 @@ final class AttachTerminalStore {
         }
         #if DEBUG
         let handler = TerminalSessionHandler(
+            requestStarting: { signal.fire() },
             transportReady: transportReady,
             transportAcquired: transportAcquired,
             routeResolved: routeResolved,
@@ -691,6 +772,7 @@ final class AttachTerminalStore {
             operation)
         #else
         let handler = TerminalSessionHandler(
+            requestStarting: { signal.fire() },
             transportReady: transportReady, transportAcquired: transportAcquired,
             routeResolved: routeResolved, operation)
         #endif

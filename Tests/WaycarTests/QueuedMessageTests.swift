@@ -853,10 +853,255 @@ struct QueuedMessageTests {
         }
     }
 
+    // MARK: Send during an upload
+
+    /// An upload in the tray no longer holds Send: the message queues with
+    /// the file, the tray's own upload stops, and the queue uploads its copy,
+    /// showing its progress, before the prompt names the file's Host path.
+    @Test func aSendDuringAnUploadQueuesAndGoesOutOnceItsFileIsOnTheHost() async throws {
+        defer { cleanUp() }
+        let events = PromptLog()
+        let harness = OutboxHarness(hostID: hostID, directory: directory)
+        harness.uploadLog = events
+        let gate = ScriptedTransportCallGate()
+        harness.uploadGate = gate
+        let composer = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        let trayUpload = StalledTrayUpload()
+        let staging = try trayStaging(trayUpload)
+        composer.bindStaging(staging)
+        composer.tray.add([.file(try pickedFile())])
+        try await waitUntil("the tray should be uploading the file") {
+            await trayUpload.started == 1
+        }
+        #expect(composer.tray.items.first?.status.isStaging == true)
+        composer.replaceDraft(with: "see attached")
+        #expect(composer.canSend)
+        #expect(composer.queuedTrayNote == "Sends once uploaded")
+
+        #expect(await composer.send() == .queued)
+        #expect(composer.tray.isEmpty)
+        #expect(composer.draft.isEmpty)
+        try await waitUntil("the tray's own upload should stop") {
+            await trayUpload.cancelled == 1
+        }
+        try await waitUntil("the queue should be uploading its copy") {
+            composer.messages.first?.uploadProgress == 0.5
+        }
+        #expect(composer.messages.first?.state == .sending)
+        #expect(composer.messages.first?.uploadingLine == "Uploading 50%")
+        #expect(await events.texts.isEmpty)
+
+        await gate.open()
+        try await waitUntil("the message should be delivered") {
+            composer.messages.first?.state == .delivered(.acknowledged)
+        }
+        #expect(
+            await events.texts == [
+                "upload:report.txt", "prompt:see attached /host/staged/report.txt",
+            ])
+        #expect(composer.messages.first?.uploadProgress == nil)
+        #expect(harness.store.messages(on: hostID).isEmpty)
+        withExtendedLifetime(staging) {}
+    }
+
+    /// A message sent after one whose file is still uploading waits behind
+    /// it, even with nothing of its own to upload, and goes out second.
+    @Test func aLaterMessageWaitsBehindOneWhoseFileIsUploading() async throws {
+        defer { cleanUp() }
+        let events = PromptLog()
+        let harness = OutboxHarness(hostID: hostID, directory: directory)
+        harness.uploadLog = events
+        let gate = ScriptedTransportCallGate()
+        harness.uploadGate = gate
+        let composer = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        let trayUpload = StalledTrayUpload()
+        let staging = try trayStaging(trayUpload)
+        composer.bindStaging(staging)
+        composer.tray.add([.file(try pickedFile())])
+        try await waitUntil("the tray should be uploading the file") {
+            await trayUpload.started == 1
+        }
+        composer.replaceDraft(with: "first")
+        #expect(await composer.send() == .queued)
+        try await waitUntil("the queue should be uploading its copy") {
+            await gate.entryCount == 1
+        }
+
+        composer.replaceDraft(with: "second")
+        #expect(await composer.send() == .queued)
+        #expect(composer.messages.map(\.draftText) == ["first", "second"])
+        #expect(composer.messages.last?.state == .queued)
+        #expect(await events.texts.isEmpty)
+
+        await gate.open()
+        try await waitUntil("both should be delivered") {
+            composer.messages.allSatisfy { $0.state == .delivered(.acknowledged) }
+        }
+        #expect(
+            await events.texts == [
+                "upload:report.txt", "prompt:first /host/staged/report.txt", "prompt:second",
+            ])
+        withExtendedLifetime(staging) {}
+    }
+
+    /// An upload the Host refuses never sends the message without its file:
+    /// it fails with its copy kept on the device, through a relaunch, and
+    /// Retry uploads it and sends it. A dropped link only keeps it queued.
+    @Test func anUploadFailureAfterASendDuringAnUploadHoldsTheMessage() async throws {
+        defer { cleanUp() }
+        let events = PromptLog()
+        let harness = OutboxHarness(hostID: hostID, directory: directory)
+        harness.uploadLog = events
+        let gate = ScriptedTransportCallGate()
+        harness.uploadGate = gate
+        let composer = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        let trayUpload = StalledTrayUpload()
+        let staging = try trayStaging(trayUpload)
+        composer.bindStaging(staging)
+        composer.tray.add([.file(try pickedFile())])
+        try await waitUntil("the tray should be uploading the file") {
+            await trayUpload.started == 1
+        }
+        composer.replaceDraft(with: "see attached")
+        #expect(await composer.send() == .queued)
+        try await waitUntil("the queue should be uploading its copy") {
+            await gate.entryCount == 1
+        }
+
+        // A dropped link: it stays queued and backs off.
+        harness.uploadError = TransportError.channelFailed(detail: "link dropped")
+        await gate.open()
+        try await waitUntil("the drain should back off") {
+            await !harness.sleeper.delays.isEmpty
+        }
+        #expect(composer.messages.first?.state == .queued)
+        #expect(composer.messages.first?.uploadProgress == nil)
+
+        // The Host refuses the upload: it fails, never sent, its copy kept.
+        harness.uploadError = TransportError.invalidDirectoryPath(path: "/nope")
+        await harness.sleeper.releaseAll()
+        try await waitUntil("the message should fail") {
+            composer.messages.first?.isFailed == true
+        }
+        #expect(await events.texts.isEmpty)
+        let saved = try #require(harness.store.messages(on: hostID).first)
+        let copy = try #require(saved.attachments.first)
+        #expect(saved.failureMessage != nil)
+        #expect(copy.hostPath == nil)
+        #expect(harness.store.fileURL(of: copy, in: saved) != nil)
+
+        // It comes back failed after a relaunch, and only Retry sends it.
+        let reopened = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        reopened.restoreQueued(harness.store.messages(on: hostID))
+        reopened.drainQueue()
+        #expect(reopened.messages.first?.isFailed == true)
+        harness.uploadError = nil
+        #expect(await reopened.retry(try #require(reopened.messages.first?.id)) == .queued)
+        try await waitUntil("Retry should upload the file and send it") {
+            reopened.messages.first?.state == .delivered(.acknowledged)
+        }
+        #expect(
+            await events.texts == [
+                "upload:report.txt", "prompt:see attached /host/staged/report.txt",
+            ])
+        withExtendedLifetime(staging) {}
+    }
+
+    /// The Chat view binds no Attach, so its tray never starts an upload:
+    /// Send takes the waiting file into the queue, which uploads it.
+    @Test func aChatSendUploadsAFileTheTrayNeverStarted() async throws {
+        defer { cleanUp() }
+        let events = PromptLog()
+        let harness = OutboxHarness(hostID: hostID, directory: directory)
+        harness.uploadLog = events
+        let composer = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        composer.tray.add([.file(try pickedFile())])
+        #expect(composer.tray.items.map(\.status) == [.queued])
+        #expect(composer.canSend)
+
+        #expect(await composer.send() == .queued)
+        try await waitUntil("the message should be delivered") {
+            composer.messages.first?.state == .delivered(.acknowledged)
+        }
+        #expect(await events.texts == ["upload:report.txt", "prompt:/host/staged/report.txt "])
+    }
+
+    /// Holds still apply: an Agent asking a question gets the file uploaded
+    /// meanwhile, but the prompt only once the question is answered.
+    @Test func aBlockedAgentGetsTheFileButThePromptOnlyOnceAnswered() async throws {
+        defer { cleanUp() }
+        let events = PromptLog()
+        let harness = OutboxHarness(hostID: hostID, directory: directory)
+        harness.uploadLog = events
+        let composer = harness.makeComposer { params in
+            await events.append("prompt:\(params.text)")
+            return Self.agent(paneID: params.target)
+        }
+        composer.agentStatusDidChange(.blocked)
+        let trayUpload = StalledTrayUpload()
+        let staging = try trayStaging(trayUpload)
+        composer.bindStaging(staging)
+        composer.tray.add([.file(try pickedFile())])
+        try await waitUntil("the tray should be uploading the file") {
+            await trayUpload.started == 1
+        }
+        composer.replaceDraft(with: "see attached")
+        #expect(await composer.send() == .queued)
+        try await waitUntil("the file should reach the Host while the Agent asks") {
+            harness.store.messages(on: hostID).first?.attachments.first?.hostPath != nil
+                && composer.messages.first?.state == .queued
+        }
+        #expect(await events.texts == ["upload:report.txt"])
+
+        composer.agentStatusDidChange(.idle)
+        try await waitUntil("the prompt should go out once answered") {
+            composer.messages.first?.state == .delivered(.acknowledged)
+        }
+        #expect(
+            await events.texts == [
+                "upload:report.txt", "prompt:see attached /host/staged/report.txt",
+            ])
+        withExtendedLifetime(staging) {}
+    }
+
     // MARK: Support
 
     private func cleanUp() {
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// A six-byte file picked from the device, `report.txt`.
+    private func pickedFile() throws -> URL {
+        let source = directory.appending(path: "picked/report.txt", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(
+            at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("report".utf8).write(to: source)
+        return source
+    }
+
+    /// The Attach's staging for the tray, its file uploads held by `upload`.
+    private func trayStaging(_ upload: StalledTrayUpload) throws -> ComposerStagingStore {
+        let prepared = directory.appending(path: "tray-prepared", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: prepared, withIntermediateDirectories: true)
+        return ComposerStagingStore(
+            filePreparer: FilePreparer(directory: prepared),
+            stageImage: { _, _ in throw AttachmentStagingError.invalidPreparedSource },
+            stageFile: { file, reporter in try await upload.stage(file, reporter: reporter) })
     }
 
     private nonisolated static func agent(paneID: String) -> Agent {
@@ -885,6 +1130,8 @@ private final class OutboxHarness {
     /// Makes every upload throw this.
     var uploadError: (any Error)?
     var preparationGate: ScriptedTransportCallGate?
+    /// Holds each upload after it reports half its bytes, until opened.
+    var uploadGate: ScriptedTransportCallGate?
     private(set) var counts: [Int] = []
 
     init(hostID: Host.ID, directory: URL) {
@@ -900,6 +1147,7 @@ private final class OutboxHarness {
         let sleeper = sleeper
         let log = uploadLog
         let preparationGate = preparationGate
+        let uploadGate = uploadGate
         let outbox = ComposerOutbox(
             hostID: hostID, store: store,
             identity: { [weak self] in
@@ -921,8 +1169,15 @@ private final class OutboxHarness {
                     localFileName: name, fileExtension: "txt", pixelWidth: nil,
                     pixelHeight: nil, byteCount: 6, hostPath: nil)
             },
-            upload: { [weak self] attachment, _ in
+            upload: { [weak self] attachment, _, reporter in
                 if let error = await self?.uploadError { throw error }
+                if let uploadGate {
+                    await reporter.report(AttachmentStageProgress(
+                        transferredBytes: attachment.byteCount / 2,
+                        totalBytes: attachment.byteCount))
+                    await uploadGate.waitUntilOpen()
+                    if let error = await self?.uploadError { throw error }
+                }
                 let name = attachment.fileName ?? "file"
                 await log?.append("upload:\(name)")
                 await self?.onUpload?()
@@ -944,6 +1199,28 @@ private final class OutboxHarness {
     private func takeUnsentOnce() -> Bool {
         defer { unsentOnce = false }
         return unsentOnce
+    }
+}
+
+/// A tray upload that reports half its bytes, then waits until it is
+/// cancelled, counting both.
+private actor StalledTrayUpload {
+    private(set) var started = 0
+    private(set) var cancelled = 0
+
+    func stage(
+        _ file: PreparedFile, reporter: AttachmentStageProgressReporter
+    ) async throws -> StagedFile {
+        started += 1
+        await reporter.report(
+            AttachmentStageProgress(transferredBytes: file.byteCount / 2, totalBytes: file.byteCount))
+        do {
+            try await Task.sleep(for: .seconds(3600))
+        } catch {
+            cancelled += 1
+            throw error
+        }
+        return try StagedFile(path: "/host/tray/report.txt")
     }
 }
 

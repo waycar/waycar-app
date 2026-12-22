@@ -17,7 +17,9 @@ When you send a message to an agent while its Host isn't connected, Waycar keeps
 - It survives closing Waycar.
 - Queued messages go out oldest first when the Host is back: after a reconnect, a network change, a return to Waycar, or a launch.
 
-A message that fails before it leaves the phone is queued the same way.
+A message that fails before it leaves the phone is queued the same way. So is a message you send while its photo or file is still uploading: it shows **Uploading** and how far along it is, then goes out.
+
+If the Host refuses an upload, the message isn't sent. It shows **Retry** and **Edit Draft**, and keeps its photos and files on your phone.
 
 ## Cancel or change a queued message
 

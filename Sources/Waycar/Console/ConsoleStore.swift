@@ -2948,9 +2948,10 @@ final class ConsoleStore {
             prepare: { source, directory in
                 try await QueuedMessage.Attachment.prepare(source, into: directory)
             },
-            upload: { attachment, fileURL in
+            upload: { attachment, fileURL, reporter in
                 try await QueuedMessage.Attachment.upload(
-                    attachment, from: fileURL, stageImage: stageImage, stageFile: stageFile)
+                    attachment, from: fileURL, stageImage: stageImage, stageFile: stageFile,
+                    reporter: reporter)
             },
             sleep: { [weak self] delay in
                 let sleep = await MainActor.run { self?.queueRetrySleep }
@@ -3051,7 +3052,7 @@ final class ConsoleStore {
                 hostID: launch.hostID, store: queuedMessageStore,
                 identity: { nil }, mayDrain: { false },
                 prepare: { try await QueuedMessage.Attachment.prepare($0, into: $1) },
-                upload: { _, _ in throw TransportError.cancelled },
+                upload: { _, _, _ in throw TransportError.cancelled },
                 sleep: { try await Task.sleep(for: $0) }, countDidChange: { _ in }),
             holdingForLaunch: identity
         ) { _ in throw TransportError.cancelled }
@@ -3552,6 +3553,19 @@ final class ConsoleStore {
     /// describes the Agent running there.
     func isChatMode(_ agent: ConsoleAgent) -> Bool {
         !agent.backend.hasTerminal || chatMode.isChatMode(agent)
+    }
+
+    /// A tap opening `id`: its terminal starts attaching now, before SwiftUI
+    /// builds the detail, which then shows the same Attach
+    /// (`AgentTerminalCache.prepare`). Returns that Attach, or nil for a
+    /// Chat Mode Agent, whose detail opens no Attach.
+    @discardableResult
+    func prepareAgentTerminal(
+        _ id: ConsoleAgent.ID,
+        windowLayout: @escaping @MainActor () -> TerminalGridSizeMemory.Layout? = { nil }
+    ) -> AgentAttachStore? {
+        guard let agent = listedAgent(id), !isChatMode(agent) else { return nil }
+        return agentTerminals.prepare(agent: agent, console: self, windowLayout: windowLayout)?.attach
     }
 
     /// Records a Chat Mode launch that just started: locally at once, so

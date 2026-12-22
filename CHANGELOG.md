@@ -13,6 +13,12 @@ Entries reference the issue that motivated them.
 
 ### Changed
 
+- You can send a message while its photo or file is still uploading. It
+  waits as Queued, shows the upload's progress, and goes out as soon as the
+  upload finishes, in order with your other messages.
+- Agents open faster. Waycar starts connecting to an Agent's terminal the
+  moment you tap it, while the screen is still drawing. Before, it waited
+  for the screen first.
 - A Host's page now says why it uses SSH instead of mosh, for example
   "Mosh isn't installed on this Host." Below it is one line on how to fix
   it, and Learn More opens the help page.
@@ -21,6 +27,9 @@ Entries reference the issue that motivated them.
 
 ### Fixed
 
+- In Chat Mode, photos and files now upload when you send the message.
+  Before, they waited until you opened the terminal again. This includes
+  Codex and OpenCode chats.
 - Mosh now works on Hosts whose only UTF-8 language setting is the basic
   `C.UTF-8`, which is common on Docker and minimal Linux. Before, mosh could
   not start there, so agents always used SSH.

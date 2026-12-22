@@ -245,22 +245,21 @@ final class ComposerTray {
         case unready(Item, ComposerStagingStore.Source)
     }
 
-    /// Whether Send may take the tray as it is into a Queued Message (the
-    /// Host is offline): some item is not ready, none is uploading, and each
-    /// unready one is waiting its turn or failed in a way a retry cures, with
-    /// its source still at hand.
+    /// Whether Send may take the tray as it is into a Queued Message: some
+    /// item is not ready, and each unready one is waiting its turn, uploading,
+    /// or failed in a way a retry cures, with its source still at hand.
     var canQueueUnreadyItems: Bool {
         let unready = items.filter { $0.status.readyPath == nil }
         guard !unready.isEmpty else { return false }
         return unready.allSatisfy { item in
             source(of: item.id) != nil
-                && (item.status == .queued || item.status.isRetryableFailure)
+                && (item.status.isPending || item.status.isRetryableFailure)
         }
     }
 
-    /// Removes and returns every item in order, for a Queued Message. A
-    /// failed item's retained staging work is discarded: the queue prepares
-    /// its own copy from the source.
+    /// Removes and returns every item in order, for a Queued Message. An
+    /// upload in flight stops and a failed item's retained staging work is
+    /// discarded: the queue prepares its own copy from the source.
     func takeItemsForQueue() -> [QueuedTake] {
         notice = nil
         let taken: [QueuedTake] = items.compactMap { item in

@@ -112,9 +112,10 @@ struct ChatInputBar: View {
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: dictation.isActive)
-            // Why Send is off, in sight: the Send hint carries it for VoiceOver.
-            if composer.isWaitingOnTray {
-                Text(composer.sendAccessibilityHint)
+            // Why Send is off, or that it will queue, in sight: the Send
+            // hint carries it for VoiceOver.
+            if let note = trayNote {
+                Text(note)
                     .font(.footnote)
                     .foregroundStyle(Brand.Colors.text2)
                     .lineLimit(1)
@@ -148,6 +149,11 @@ struct ChatInputBar: View {
                 dictation.stop()
             }
         }
+    }
+
+    /// Why Send is off, else what a Send that queues the tray does.
+    private var trayNote: String? {
+        composer.isWaitingOnTray ? composer.sendAccessibilityHint : composer.queuedTrayNote
     }
 
     /// Speech still in the microphone counts as a draft, as in the Composer.

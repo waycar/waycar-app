@@ -168,6 +168,9 @@ struct ConsoleView: View {
     /// from the middle of the screen to the middle of the terminal.
     @State private var keyboardInset = TerminalKeyboardInset()
     @State private var splitVisibility = ConsoleSplitVisibilityState()
+    /// The Agent a tap is opening while its attach's first request leaves
+    /// (`selectAgent`); a later pick or a cleared selection supersedes it.
+    @State private var pendingAgentOpen: ConsoleAgent.ID?
     /// The open Agent whose detail shows the Chat view rather than its
     /// terminal, as the detail reports it (Show Terminal is the detail's
     /// own choice).
@@ -695,16 +698,52 @@ struct ConsoleView: View {
             })
     }
 
+    /// How long a tap may hold its navigation for the attach's first request
+    /// (#314424). A connected Host's goes out within a few milliseconds.
+    static let tapRequestHeadStart: Duration = .milliseconds(30)
+
     private func selectAgent(_ id: ConsoleAgent.ID) {
         // Re-picking the open Agent leaves the path as it is, so the path's
         // own handler never sees it; it still closes the pushed portrait list.
-        if id == notificationRouter.path.last { splitVisibility.agentDidOpen() }
+        if id == notificationRouter.path.last {
+            pendingAgentOpen = nil
+            splitVisibility.agentDidOpen()
+            return
+        }
+        // The tap starts the attach and lets its first request leave before
+        // SwiftUI builds the detail: the build holds the main thread, which
+        // the attach's path to the Host needs too, so the Host now works
+        // while the screen draws (#314424).
+        if let listed = console.listedAgent(id),
+            listed.backend.terminalAccess(sceneRouting?.terminalAccess(for: id.hostID) ?? .holds) == .holds,
+            let attach = console.prepareAgentTerminal(id, windowLayout: { [weak sceneWindow] in
+                sceneWindow?.window.map(TerminalGridSizeMemory.layout(of:))
+            }),
+            console.hostStatuses[id.hostID] == .connected
+        {
+            pendingAgentOpen = id
+            let pathAtTap = notificationRouter.path
+            Task { @MainActor in
+                await attach.awaitTransportRequest(within: Self.tapRequestHeadStart)
+                // A later pick, a cleared selection or a deep link that
+                // moved the path meanwhile wins over this tap.
+                guard pendingAgentOpen == id else { return }
+                pendingAgentOpen = nil
+                guard notificationRouter.path == pathAtTap else { return }
+                changeSelection {
+                    notificationRouter.path = [id]
+                }
+            }
+            return
+        }
+        pendingAgentOpen = nil
         changeSelection {
             notificationRouter.path = [id]
         }
     }
 
     private func clearSelection() {
+        pendingAgentOpen = nil
         changeSelection {
             notificationRouter.path = []
         }

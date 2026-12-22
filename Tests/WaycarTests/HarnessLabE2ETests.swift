@@ -857,7 +857,7 @@ final class HarnessLabLaunchComposer {
             identity: { row.identity },
             mayDrain: { true },
             prepare: { _, _ in throw AttachmentStagingError.invalidPreparedSource },
-            upload: { _, _ in throw AttachmentStagingError.invalidPreparedSource },
+            upload: { _, _, _ in throw AttachmentStagingError.invalidPreparedSource },
             sleep: { try await Task.sleep(for: $0) },
             countDidChange: { _ in })
         let composer = AgentComposerStore(target: agent.paneID, outbox: outbox) { params in

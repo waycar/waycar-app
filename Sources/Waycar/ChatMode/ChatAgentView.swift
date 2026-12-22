@@ -818,7 +818,7 @@ struct ChatPendingBubble: View {
         switch message.state {
         case .queued: return "Queued · \(age)"
         case .held: return "Held · \(age)"
-        case .sending: return "Sending"
+        case .sending: return message.uploadingLine ?? "Sending"
         case .delivered: return "Sent"
         case .failed: return "Not delivered"
         }

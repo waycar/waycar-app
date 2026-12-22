@@ -304,8 +304,8 @@ struct AgentComposerView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .accessibilityHidden(true)
-                    } else if store.canQueueTray {
-                        Text("Sends when the Host reconnects")
+                    } else if let note = store.queuedTrayNote {
+                        Text(note)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -606,9 +606,10 @@ struct AgentComposerFailureRow: View {
 /// One Queued Message under the Composer draft (CONTEXT.md **Queued
 /// Message**): what it says, "Queued" and its age, Cancel and Edit. A held
 /// one says why it waits and offers Send Anyway while an Agent is on its
-/// pane. One going out from the queue shows "Sending" and no actions. The
-/// row keeps one layout across states: the glyph morphs, the dimmed text
-/// brightens as it goes out, and the reason and actions fade in and out.
+/// pane. One going out from the queue shows "Sending" and no actions, or
+/// "Uploading" with a bar while its attachments upload. The row keeps one
+/// layout across states: the glyph morphs, the dimmed text brightens as it
+/// goes out, and the reason and actions fade in and out.
 struct AgentComposerQueuedRow: View {
     let message: AgentComposerStore.Message
     let canSendAnyway: Bool
@@ -642,6 +643,14 @@ struct AgentComposerQueuedRow: View {
                 Text(reason)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .transition(QueuedMessageMotion.detailTransition(reduceMotion: reduceMotion))
+            }
+            if let progress = message.uploadProgress {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+                    .tint(.accentColor)
+                    .animation(.linear(duration: 0.2), value: progress)
+                    .accessibilityHidden(true)
                     .transition(QueuedMessageMotion.detailTransition(reduceMotion: reduceMotion))
             }
             if message.isWaiting {
@@ -679,11 +688,18 @@ struct AgentComposerQueuedRow: View {
         let age = format(now.timeIntervalSince(message.sentAt))
         switch message.state {
         case .held: return "Held · \(age)"
-        case .sending: return "Sending"
+        case .sending: return message.uploadingLine ?? "Sending"
         case .delivered: return "Sent"
         case .failed: return "Not sent"
         case .queued: return "Queued · \(age)"
         }
+    }
+}
+
+extension AgentComposerStore.Message {
+    /// "Uploading 45%" while its attachments upload from the queue.
+    var uploadingLine: String? {
+        uploadProgress.map { "Uploading \(Int(($0 * 100).rounded(.down)))%" }
     }
 }
 

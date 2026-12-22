@@ -291,7 +291,9 @@ stateDiagram-v2
 - **Events:** `started`, `completed`, `failed`, `retryRetained`, `retrySource`,
   `bindingChanged`, `remove`, `take`.
 - **Effects:** `discardSource`, `cancel`, `dismiss`. Staging worker ids guard
-  completions; binding identity is still checked by the tray.
+  completions; binding identity is still checked by the tray. `take` hands
+  the source to a Queued Message, which uploads its own copy, so it cancels
+  an upload in flight and never discards the source.
 - **Tests:** `ComposerTrayItemMachineTests`, `ComposerTrayTests`, `QueuedMessageTests`.
 - **Catalogue:** SEND-07.
 

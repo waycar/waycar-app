@@ -314,12 +314,12 @@ extension QueuedMessage.Attachment {
     }
 
     /// Uploads the local copy at `fileURL` through the Host's stagers and
-    /// returns its Host path.
+    /// returns its Host path; `reporter` hears its bytes so far.
     static func upload(
         _ attachment: QueuedMessage.Attachment, from fileURL: URL,
-        stageImage: ImageStager, stageFile: FileStager
+        stageImage: ImageStager, stageFile: FileStager,
+        reporter: AttachmentStageProgressReporter
     ) async throws -> String {
-        let reporter = AttachmentStageProgressReporter { _ in }
         switch attachment.kind {
         case .image:
             guard let format = PreparedImageFormat(rawValue: attachment.fileExtension),

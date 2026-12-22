@@ -899,6 +899,27 @@ struct CodexTransportTests {
         _ = try await ping.value
         try await transport.close()
     }
+
+    /// A message's images and files upload over the Host's SSH session, as
+    /// on a terminal Backend; the fake session's own refusal proves the call
+    /// reached it rather than the no-SFTP default.
+    @Test func imagesAndFilesStageOverTheHostSession() async throws {
+        let (transport, _, _) = try await fixture()
+        let folder = FileManager.default.temporaryDirectory
+        await #expect(throws: FakeHostSSHServices.Unsupported(operation: "stageImage")) {
+            _ = try await transport.stageImage(
+                PreparedImage(
+                    fileURL: folder.appending(path: "shot.jpg"), format: .jpeg,
+                    pixelWidth: 1, pixelHeight: 1, byteCount: 1),
+                progress: { _ in })
+        }
+        await #expect(throws: FakeHostSSHServices.Unsupported(operation: "stageFile")) {
+            _ = try await transport.stageFile(
+                PreparedFile(fileURL: folder.appending(path: "notes.md"), fileExtension: "md", byteCount: 1),
+                progress: { _ in })
+        }
+        try await transport.close()
+    }
 }
 
 /// Scripted peer on the same in-memory duplex channel as the socket/RPC tests.

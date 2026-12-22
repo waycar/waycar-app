@@ -22,6 +22,12 @@ final class AgentTerminalCache {
         fileprivate var presentationOwnerID: UUID? { lifetime.retention.presentationOwnerID }
         var isRetained: Bool { lifetime.retention.isRetained }
 
+        /// Held for `ownerID`'s screen, shown or idle. An entry the tap
+        /// prepared belongs to no screen until one claims it.
+        func isOwned(by ownerID: UUID) -> Bool {
+            presentationOwnerID == ownerID
+        }
+
         fileprivate init(
             agentID: ConsoleAgent.ID, terminalID: String, target: TerminalAttachTarget,
             backend: HostBackend, attach: AgentAttachStore, lifetime: Lifetime
@@ -61,6 +67,40 @@ final class AgentTerminalCache {
     ) {
         self.budget = budget
         self.idleTimeout = idleTimeout
+    }
+
+    /// The tap that opens `agent` starts its attach before the detail exists
+    /// (#314424): the detail used to start it from its first appearance,
+    /// after SwiftUI had built the screen, and the run then waited for the
+    /// main thread behind the rest of that build. The entry is held idle,
+    /// as if just left, so the detail's own acquire claims it, and one
+    /// nobody claims expires like any other. An entry another screen shows
+    /// is left alone. Nil when nothing was prepared.
+    @discardableResult
+    func prepare(
+        agent: ConsoleAgent, console: ConsoleStore,
+        windowLayout: @escaping @MainActor () -> TerminalGridSizeMemory.Layout? = { nil }
+    ) -> Entry? {
+        if let current = entries[agent.id], current.lifetime.retention.isVisible { return nil }
+        // Held from a recent visit: its PTY is up, and the detail claims it.
+        if let held = idleEntry(for: agent) { return held }
+        let ownerID = UUID()
+        let entry = acquire(
+            agent: agent, console: console, composer: console.composerStore(for: agent),
+            ownerID: ownerID, windowLayout: windowLayout, isPresented: { false })
+        release(entry, ownerID: ownerID)
+        return entry
+    }
+
+    /// The entry a detail opening `agent` can show from its first build:
+    /// held for this Agent's current terminal and shown by no screen.
+    func idleEntry(for agent: ConsoleAgent) -> Entry? {
+        guard let entry = entries[agent.id], entry.isRetained,
+            !entry.lifetime.retention.isVisible,
+            entry.terminalID == agent.agent.terminalID, entry.target == agent.attachTarget,
+            entry.backend == agent.backend
+        else { return nil }
+        return entry
     }
 
     /// Only the window holding the Host's Agent presentation may acquire.

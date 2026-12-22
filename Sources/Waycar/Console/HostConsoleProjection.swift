@@ -411,6 +411,7 @@ final class HostConsoleProjection {
                             route = TerminalAttachRoute(standby.origin)
                         } else {
                             do {
+                                handler.transportRequestWillStart()
                                 bootstrap = try await transport.runMoshBootstrap(request)
                                 await mosh.finishBootstrap(request.target)
                             } catch {
@@ -424,6 +425,7 @@ final class HostConsoleProjection {
                                 await handler.attachRouteDidResolve(
                                     await Self.sshRoute(on: session, generation: generation))
                                 await handler.transportDidBecomeReady(generation, flavor: .ssh)
+                                handler.transportRequestWillStart()
                                 let fallback = try await transport.attachTerminal(request)
                                 #if DEBUG
                                 await handler.attachChannelDidOpen()
@@ -455,6 +457,7 @@ final class HostConsoleProjection {
                 #if DEBUG
                 await handler.attachRequestDidStart()
                 #endif
+                handler.transportRequestWillStart()
                 let terminal = try await transport.attachTerminal(request)
                 #if DEBUG
                 await handler.attachChannelDidOpen()
@@ -505,6 +508,7 @@ final class HostConsoleProjection {
         await handler.attachRouteDidResolve(route)
         await handler.transportDidBecomeReady(generation, flavor: .mosh)
         let network = await mosh.currentNetwork()
+        handler.transportRequestWillStart()
         // The client's first datagram releases the server's attach, which
         // takes the pane over: an attach left meanwhile (taking a standby
         // can wait on its preparation) must never send it.

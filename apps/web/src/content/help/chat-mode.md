@@ -56,7 +56,7 @@ Images the agent opens during a turn show above its reply, and so do images and 
 
 Videos, files the agent attaches, and anything from an https link don't load until you tap them ("Tap to load from …"). Loading web media shows your phone's IP address to that site.
 
-The chat has no attach control. To send a photo or file, tap **Show Terminal**, add it in the [Composer](/help/send-files) there, and come back. The Composer's tray is shared with the chat.
+The chat has no attach control. To send a photo or file, paste it into the message field, or tap **Show Terminal**, add it in the [Composer](/help/send-files) there, and come back. The Composer's tray is shared with the chat. When you send, the message waits as Queued until its photos and files have uploaded.
 
 ## Replies in your notifications
 
