@@ -850,7 +850,7 @@ parent's version range, where Dependabot's own update fails. Both current
 entries sit under svgo 4.1.0 (Astro's SVG optimizer), which wants
 `css-select` ^6 and `css-what` ^7: `css-what` ^8.1.0 and `css-select` ^7.0.0
 (which brings `domutils` 4.1). Drop them once svgo ships `css-select` 7
-([svg/svgo#2357](https://github.com/svg/svgo/pull/2357)).
+and `css-what` 8.1 ([svg/svgo#2357](https://github.com/svg/svgo/pull/2357)).
 
 - Override the package that uses the fix, at the major built for it, not
   the leaf alone: `domutils` 4 dropped its `isTag` re-export, so a
