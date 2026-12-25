@@ -843,6 +843,29 @@ security headers. A local `GET /install.sh` still sends
 sets `POSTHOG_ENV=release` via `--var`. `GET /install.sh?internal=1` serves the
 same script and adds `internal: true` to the event; use it for our own fetches.
 
+## Dependency overrides
+
+`overrides` in `package.json` force security fixes that sit outside a
+parent's version range, where Dependabot's own update fails. Both current
+entries sit under svgo 4.1.0 (Astro's SVG optimizer), which wants
+`css-select` ^6 and `css-what` ^7: `css-what` ^8.1.0 and `css-select` ^7.0.0
+(which brings `domutils` 4.1). Drop them once svgo ships `css-select` 7
+and `css-what` 8.1 ([svg/svgo#2357](https://github.com/svg/svgo/pull/2357)).
+
+- Override the package that uses the fix, at the major built for it, not
+  the leaf alone: `domutils` 4 dropped its `isTag` re-export, so a
+  `domutils`-only override left `css-select` 6's default adapter throwing.
+- Run `npm ci --include=dev` first (`npm explain` and `npm ls` need
+  `node_modules`), then `npm install`; a second `npm install` must leave the
+  lock unchanged.
+- Prove the build is unchanged: build, copy `dist/` aside, apply, build
+  again, `diff -rq`. Only `dist/plugin/*.tar.gz` and `install.sh` may differ
+  (they differ on every build).
+- Astro runs svgo only when the config sets `svgOptimizer`, and ours sets
+  none, so also call svgo's `optimize` on the site's SVGs and one with a
+  `<style>` block (`inlineStyles` runs its selectors) before and after,
+  through both its ESM and CommonJS entries, on CI's Node (24).
+
 ## Layout
 
 | Path | What it holds |
