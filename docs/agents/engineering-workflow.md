@@ -344,11 +344,6 @@ When a coordinator splits one change across workers:
   first. Pick light or dark per launch with `-app-appearance light|dark`:
   `simctl ui` right before a UI test fails it the same way for about 20 s.
   `TEST_RUNNER_<NAME>=…` on the command line reaches the test process.
-- **Host a layout test in the app's real structure.** A screen hosted bare,
-  with no navigation bar, passed while Back sat under the clock: rebuild the
-  structure around it (collapsed `NavigationSplitView`, a compact
-  `horizontalSizeClass` trait override, the scene root's `WindowReader`), and
-  read geometry on the view that lays out, inside any `ignoresSafeArea`.
   In a hosted test, wait for a control's enabled accessibility state after a
   programmatic edit before tapping it, and fire native toolbar `UIButton`s
   with `sendActions`, not `accessibilityActivate`. A desk Codex TUI driven
@@ -366,6 +361,11 @@ When a coordinator splits one change across workers:
   device) so the owner picks from one sheet; `AgentCardChrome` pads every
   card (Console, Hosts sheet, AI Usage, closed sessions), and the summary's
   loading skeleton has a fixed height to change with its font.
+- **Host a layout test in the app's real structure.** A screen hosted bare,
+  with no navigation bar, passed while Back sat under the clock: rebuild the
+  structure around it (collapsed `NavigationSplitView`, a compact
+  `horizontalSizeClass` trait override, the scene root's `WindowReader`), and
+  read geometry on the view that lays out, inside any `ignoresSafeArea`.
 
 ## Known traps
 
