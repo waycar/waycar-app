@@ -135,9 +135,10 @@ child.
    `.github/` is merged by hand after reading the workflow change (the
    script prints the command); run the script again to clean up.
    Coordinators and their subagents never push.
-6. **CI.** `@ultimate` watches the merge commit on `main` with
-   `scripts/ci/watch-main.py --sha <sha>` (an `automation ask` script). A
-   red run is fixed forward on a new branch through this lane. When the PR's
+6. **CI.** A scheduled monitor on the maintainers' agent host judges every
+   new `main` head with `scripts/ci/ci-evidence.py` once its runs finish and
+   tells `@ultimate` only when one is red or stuck. A red run is fixed
+   forward on a new branch through this lane. When the PR's
    CI run passed on exactly the merge commit's tree, the push run skips its
    macOS jobs and still ends green (`scripts/ci/pr-tested-tree.sh`).
 7. **Still the user's call.** Releases (`make publish`), App Store Connect
@@ -225,8 +226,8 @@ where your agent host has it ([Mac workflow](mac-workflow.md)).
   that grew to 13 keywords stopped waycar.dev's deploy and failed iOS CI.
 - **Waiting for hosted CI** (a PR, a dispatch, a pushed commit): make one
   call, `python3 scripts/ci/ci-evidence.py --pr <n> --wait` (or
-  `--sha <sha>`), or hand the wait to an automation (an `automation ask`
-  script running it with `--wait --fire`) and end your turn. Never poll with
+  `--sha <sha>`), or start that call as a background command (bash
+  `background: true`) and end your turn: its exit wakes you. Never poll with
   ad-hoc `gh run view`/`gh run list` loops: one branch spent 38 of its 227
   tool calls and 128 tool-minutes that way, and one poll timed out at 600 s
   while an automation already watched. In a bash tool, give the call a
