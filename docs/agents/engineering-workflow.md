@@ -135,10 +135,11 @@ child.
    `.github/` is merged by hand after reading the workflow change (the
    script prints the command); run the script again to clean up.
    Coordinators and their subagents never push.
-6. **CI.** A scheduled monitor on the maintainers' agent host judges every
-   new `main` head with `scripts/ci/ci-evidence.py` once its runs finish and
-   tells `@ultimate` only when one is red or stuck. A red run is fixed
-   forward on a new branch through this lane. When the PR's
+6. **CI.** A scheduled monitor on the maintainers' agent host judges each
+   `main` head with `scripts/ci/ci-evidence.py` once its runs finish and
+   tells `@ultimate` only when something needs it: a red or stuck head, or a
+   plugin release whose tag or `install.sh` did not follow. A red run is
+   fixed forward on a new branch through this lane. When the PR's
    CI run passed on exactly the merge commit's tree, the push run skips its
    macOS jobs and still ends green (`scripts/ci/pr-tested-tree.sh`).
 7. **Still the user's call.** Releases (`make publish`), App Store Connect
@@ -226,12 +227,12 @@ where your agent host has it ([Mac workflow](mac-workflow.md)).
   that grew to 13 keywords stopped waycar.dev's deploy and failed iOS CI.
 - **Waiting for hosted CI** (a PR, a dispatch, a pushed commit): make one
   call, `python3 scripts/ci/ci-evidence.py --pr <n> --wait` (or
-  `--sha <sha>`), or start that call as a background command (bash
-  `background: true`) and end your turn: its exit wakes you. Never poll with
-  ad-hoc `gh run view`/`gh run list` loops: one branch spent 38 of its 227
-  tool calls and 128 tool-minutes that way, and one poll timed out at 600 s
-  while an automation already watched. In a bash tool, give the call a
-  timeout above its `--deadline` (default 2 h) and mark it interruptible.
+  `--sha <sha>`): in the foreground give the bash call a timeout above its
+  `--deadline` (default 2 h) and mark it interruptible, or start it as a
+  background command (bash `background: true`) and end your turn: its exit
+  wakes you. Never poll with ad-hoc `gh run view`/`gh run list` loops: one
+  branch spent 38 of its 227 tool calls and 128 tool-minutes that way, and
+  one poll timed out at 600 s while an automation already watched.
   The report gives each workflow and job its conclusion and duration, each
   CI lane its executed, pinned and skipped counts, the failing tests, the
   first `##[error]`, and which runs were cancelled or superseded; `--json`
@@ -343,6 +344,11 @@ When a coordinator splits one change across workers:
   first. Pick light or dark per launch with `-app-appearance light|dark`:
   `simctl ui` right before a UI test fails it the same way for about 20 s.
   `TEST_RUNNER_<NAME>=…` on the command line reaches the test process.
+- **Host a layout test in the app's real structure.** A screen hosted bare,
+  with no navigation bar, passed while Back sat under the clock: rebuild the
+  structure around it (collapsed `NavigationSplitView`, a compact
+  `horizontalSizeClass` trait override, the scene root's `WindowReader`), and
+  read geometry on the view that lays out, inside any `ignoresSafeArea`.
   In a hosted test, wait for a control's enabled accessibility state after a
   programmatic edit before tapping it, and fire native toolbar `UIButton`s
   with `sendActions`, not `accessibilityActivate`. A desk Codex TUI driven
